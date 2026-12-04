@@ -31,7 +31,7 @@ tasks.named<JavaCompile>("compileTestJava") {
 val libsaul = file(providers.gradleProperty("libsaulDir").getOrElse("../libsaul"))
 tasks.processTestResources {
     from(libsaul.resolve("tests/fixtures")) {
-        include("ProviderQuotaRouter.laws.saul", "ProviderQuotaRouter.proof.saul",
+        include("ProviderQuotaRouter.laws.saul", "ProviderQuotaRouter.proof.saul", "router_observations.json",
             "FiniteTopicRouter.laws.saul", "FiniteTopicRouter.proof.saul",
             "BoundedQuota.laws.saul", "BoundedQuota.proof.saul")
         into("contracts")
