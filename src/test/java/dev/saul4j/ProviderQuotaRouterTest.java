@@ -86,11 +86,11 @@ final class ProviderQuotaRouterTest {
         CoverageFixture correct = new CoverageFixture(Variant.CORRECT);
         SaulCoverageException exhausted = assertThrows(SaulCoverageException.class,
                 () -> SaulVerifier.verifyWithCoverage(correct, new SaulWitnessOptions(witness, 7, 1000, 20)));
-        assertEquals("unhit", exhausted.getReport().getRequirements().get(0).get("status"));
+        assertEquals(SaulCoverageReport.Status.UNHIT, exhausted.getReport().statusOf(EXPIRY).getStatus());
         assertFalse(Files.exists(witness));
 
         SaulCoverageReport reached = SaulVerifier.verifyWithCoverage(correct, new SaulWitnessOptions(witness, 10, 50000, 20));
-        assertEquals("hit", reached.getRequirements().get(0).get("status"));
+        assertEquals(SaulCoverageReport.Status.HIT, reached.statusOf(EXPIRY).getStatus());
         assertTrue(correct.queries.stream().anyMatch(event -> event.topic() == Topic.T1 && event.account() == Account.SECOND
                 && event.previous() == Account.FIRST && event.previousTtl() == 0 && event.ttl() > 0));
         assertTrue(Files.readString(witness).contains(EXPIRY));
@@ -139,7 +139,7 @@ final class ProviderQuotaRouterTest {
         SaulCoverageException unhit = assertThrows(SaulCoverageException.class,
                 () -> SaulVerifier.verifyWithCoverage(new CoverageFixture(Variant.CORRECT),
                         new SaulWitnessOptions(distinct, 0, 0, 0)));
-        assertEquals("unhit", unhit.getReport().getRequirements().get(0).get("status"));
+        assertEquals(SaulCoverageReport.Status.UNHIT, unhit.getReport().statusOf(EXPIRY).getStatus());
     }
 
     @Test

@@ -271,14 +271,18 @@ final class AccountE2ETest {
     void listsOptionalTargetsAndSeparatesRequiredCoverageFromDivergence() {
         SaulCoverageReport complete = SaulVerifier.verifyWithCoverage(new AccountBinding());
         assertTrue(complete.requirementsMet());
-        assertTrue((Long) complete.getRequirements().get(0).get("count") > 0);
+        Map<String, Object> covered = complete.getRequirements().get(0);
+        SaulCoverageReport.Target hit = complete.statusOf((String) covered.get("name"));
+        assertEquals(SaulCoverageReport.Status.HIT, hit.getStatus());
+        assertEquals(covered.get("count"), hit.getHitCount());
+        assertTrue(hit.getHitCount() > 0);
         assertTrue(complete.getSnapshots() > 0);
 
         SaulCoverageReport optional = SaulVerifier.verifyWithCoverage(new OptionalCoverage(false));
         assertTrue(optional.requirementsMet());
         assertEquals(0, optional.getSnapshots());
-        assertTrue(optional.getTargets().stream().anyMatch(target ->
-                target.get("name").equals("frozen_blocks_withdraw") && target.get("count").equals(0L)));
+        assertEquals(SaulCoverageReport.Status.UNHIT, optional.statusOf("frozen_blocks_withdraw").getStatus());
+        assertEquals(0, optional.statusOf("frozen_blocks_withdraw").getHitCount());
 
         RequiredCoverage fixture = new RequiredCoverage(false);
         SaulCoverageException missing = assertThrows(SaulCoverageException.class,
@@ -287,7 +291,12 @@ final class AccountE2ETest {
         assertEquals("unhit", requirements.get(0).get("status"));
         assertEquals(0L, requirements.get(0).get("count"));
         assertEquals(LAWS, ((Map<?, ?>) requirements.get(0).get("span")).get("source"));
+        SaulCoverageReport.Target unhit = missing.getReport().statusOf((String) requirements.get(0).get("name"));
+        assertEquals(SaulCoverageReport.Status.UNHIT, unhit.getStatus());
+        assertEquals(requirements.get(0).get("span"), unhit.getSourceSpan().orElseThrow());
         assertEquals("unknown", requirements.get(1).get("status"));
+        assertEquals(SaulCoverageReport.Status.UNKNOWN,
+                missing.getReport().statusOf((String) requirements.get(1).get("name")).getStatus());
         assertThrows(UnsupportedOperationException.class, () -> requirements.get(0).clear());
 
         SaulConformanceException divergence = assertThrows(SaulConformanceException.class,
