@@ -6,11 +6,13 @@ import dev.saul4j.internal.NativeLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 final class MachineSchemaTest {
     @Test
@@ -21,13 +23,14 @@ final class MachineSchemaTest {
         long bundle = nativeBackend.bundleCompile(bytes(laws.toString()), Files.readAllBytes(laws),
                 bytes(proof.toString()), Files.readAllBytes(proof));
         try {
-            String description = new String(nativeBackend.machineDescribe(bundle, bytes("Account")),
-                    StandardCharsets.UTF_8);
-            assertFalse(description.contains("\"world_type\""));
-            String older = description.replace("\"minor\":3", "\"minor\":2");
-            assertNotEquals(description, older);
-            String originalJava = JavaSource.render(MachineSchema.read(JsonCodec.parse(bytes(description))), "test");
-            String olderJava = JavaSource.render(MachineSchema.read(JsonCodec.parse(bytes(older))), "test");
+            Map<?, ?> description = (Map<?, ?>) JsonCodec.parse(nativeBackend.machineDescribe(bundle, bytes("Account")));
+            assertFalse(description.containsKey("world_type"));
+            assertEquals(List.of(), description.get("effects"));
+            Map<Object, Object> older = new LinkedHashMap<>(description);
+            older.put("schema_version", Map.of("major", 1L, "minor", 2L));
+            older.remove("effects");
+            String originalJava = JavaSource.render(MachineSchema.read(description), "test");
+            String olderJava = JavaSource.render(MachineSchema.read(older), "test");
             assertEquals(originalJava, olderJava);
         } finally {
             nativeBackend.bundleFree(bundle);

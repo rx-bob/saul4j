@@ -1,6 +1,9 @@
 package dev.saul4j;
 
 import dev.saul4j.generated.ProviderQuotaRouterAdapter;
+import dev.saul4j.generated.ProviderQuotaRouterAdapter.Account;
+import dev.saul4j.generated.ProviderQuotaRouterAdapter.Effects;
+import dev.saul4j.generated.ProviderQuotaRouterAdapter.ResultNatSymbol;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter.Topic;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter.World;
 import dev.saul4j.internal.JsonCodec;
@@ -97,11 +100,61 @@ final class PortableRouterReplayTest {
         }));
     }
 
-    private static void initializeFromCapture(NativeBackend backend, long replay) throws Exception {
+    @Test
+    void typedEffectDecodesLiveRepliesAndPreservesReplayErrors() throws Throwable {
+        withReplay((backend, replay, identity) -> {
+            byte[] unchanged = initializeFromCapture(backend, replay);
+            AtomicInteger calls = new AtomicInteger();
+            Effects retained;
+            try (SaulReplayScope scope = new SaulReplayScope(field -> null, (name, args) -> {
+                calls.incrementAndGet();
+                Map<String, Object> reply = object(JsonCodec.parse(
+                        backend.replayCallEffect(replay, JsonCodec.write(request(name, args)))));
+                if (!Boolean.TRUE.equals(reply.get("ok"))) {
+                    throw new SaulVerificationException((String) reply.get("error"));
+                }
+                return reply.get("result");
+            })) {
+                retained = ProviderQuotaRouterAdapter.context(scope).effects();
+                SaulVerificationException outsideAction = assertThrows(SaulVerificationException.class,
+                        () -> retained.providerQuery(Account.FIRST, Topic.T1));
+                assertEquals("InvalidReplayOrder", outsideAction.getMessage());
+
+                byte[] zeroCost = JsonCodec.write(request("fallback", atom("t1"), atom("first")));
+                ok(backend.replayBeginAction(replay, zeroCost));
+                ResultNatSymbol.Ok accepted = (ResultNatSymbol.Ok) retained.providerQuery(Account.FIRST, Topic.T1);
+                assertEquals(BigInteger.ZERO, accepted.value());
+                Map<String, Object> matched = ok(backend.replayFinishAction(replay, unchanged));
+                assertEquals("matched", matched.get("kind"));
+                assertEquals(1, ((List<?>) matched.get("effects")).size());
+
+                ok(backend.replayApplyEnvironment(replay, JsonCodec.write(request("fill_account", atom("first")))));
+                byte[] overQuota = JsonCodec.write(request("fallback", atom("t3"), atom("first")));
+                ok(backend.replayBeginAction(replay, overQuota));
+                ResultNatSymbol.Err rejected = (ResultNatSymbol.Err) retained.providerQuery(Account.FIRST, Topic.T3);
+                assertEquals("out_of_quota", rejected.error());
+                Object state = object(JsonCodec.parse(unchanged)).get("state");
+                byte[] rejection = JsonCodec.write(Map.of("status", "rejected", "reason", "out_of_quota", "state", state));
+                Map<String, Object> quota = ok(backend.replayFinishAction(replay, rejection));
+                assertEquals("matched", quota.get("kind"));
+                assertEquals(1, ((List<?>) quota.get("effects")).size());
+
+                ok(backend.replayBeginAction(replay, zeroCost));
+                assertEquals("effect_missing", ok(backend.replayFinishAction(replay, unchanged)).get("kind"));
+            }
+            assertThrows(IllegalStateException.class, () -> retained.providerQuery(Account.FIRST, Topic.T1));
+            assertEquals(3, calls.get());
+            return null;
+        });
+    }
+
+    private static byte[] initializeFromCapture(NativeBackend backend, long replay) throws Exception {
         Map<String, Object> capture = object(JsonCodec.parse(resource("router_observations.json")));
         Map<String, Object> init = object(capture.get("init"));
         ok(backend.replayBeginInit(replay, JsonCodec.write(init.get("args"))));
-        assertEquals("matched", ok(backend.replayFinishInit(replay, JsonCodec.write(init.get("observation")))).get("kind"));
+        byte[] observation = JsonCodec.write(init.get("observation"));
+        assertEquals("matched", ok(backend.replayFinishInit(replay, observation)).get("kind"));
+        return observation;
     }
 
     private static Map<String, Object> capture(ReplayBinding binding, List<Map<String, Object>> script) throws Throwable {

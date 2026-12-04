@@ -1,5 +1,6 @@
 package dev.saul4j.codegen;
 
+import dev.saul4j.codegen.MachineSchema.Effect;
 import dev.saul4j.codegen.MachineSchema.Member;
 import dev.saul4j.codegen.MachineSchema.ValueType;
 import dev.saul4j.codegen.MachineSchema.Variant;
@@ -24,6 +25,7 @@ final class JavaSource {
         java.line("import dev.saul4j.SaulReplayScope;");
         java.line("import dev.saul4j.SaulTransition;");
         java.line("import dev.saul4j.SaulTypedMachine;");
+        if (!schema.effects.isEmpty()) java.line("import dev.saul4j.SaulWorldEffects;");
         if (schema.world != null) java.line("import dev.saul4j.SaulWorldView;");
         java.line("import java.math.BigInteger;");
         java.line("import java.util.Collections;");
@@ -35,7 +37,8 @@ final class JavaSource {
         java.open("public interface " + schema.interfaceName + "<S> extends SaulTypedMachine<S>");
         java.api(schema);
         java.bridges(schema);
-        if (schema.world != null) java.context(schema.world);
+        if (schema.world != null) java.context(schema);
+        if (!schema.effects.isEmpty()) java.effects(schema.effects);
         java.record("InitArgs", schema.init, "");
         for (Variant action : schema.actions) {
             if (!action.members.isEmpty()) java.record(action.typeName, action.members, "");
@@ -94,7 +97,8 @@ final class JavaSource {
         line("");
     }
 
-    private void context(List<Member> world) {
+    private void context(MachineSchema schema) {
+        boolean hasEffects = !schema.effects.isEmpty();
         open("static Context context(SaulReplayScope scope)");
         line("return new Context(Objects.requireNonNull(scope, \"scope\"));");
         close();
@@ -102,13 +106,16 @@ final class JavaSource {
         open("final class Context");
         line("private final SaulReplayScope scope;");
         line("private final World world;");
+        if (hasEffects) line("private final Effects effects;");
         line("");
         open("private Context(SaulReplayScope scope)");
         line("this.scope = scope;");
         line("this.world = new World(scope.world());");
+        if (hasEffects) line("this.effects = new Effects(scope.effects());");
         close();
         line("");
         line("public World world() { return world; }");
+        if (hasEffects) line("public Effects effects() { return effects; }");
         line("public <T extends java.lang.AutoCloseable> T register(T resource) { return scope.register(resource); }");
         close();
         line("");
@@ -118,10 +125,35 @@ final class JavaSource {
         open("private World(SaulWorldView view)");
         line("this.view = view;");
         close();
-        for (Member field : world) {
+        for (Member field : schema.world) {
             line("");
             open("public " + typeName(field.type) + " " + field.javaName + "()");
             line("return " + read(field.type, "view.read(" + literal(field.wireName) + ")") + ";");
+            close();
+        }
+        close();
+        line("");
+    }
+
+    private void effects(List<Effect> effects) {
+        open("final class Effects");
+        line("private final SaulWorldEffects gateway;");
+        line("");
+        open("private Effects(SaulWorldEffects gateway)");
+        line("this.gateway = gateway;");
+        close();
+        for (Effect effect : effects) {
+            line("");
+            List<String> parameters = new ArrayList<>();
+            List<String> arguments = new ArrayList<>();
+            arguments.add(literal(effect.wireName));
+            for (Member parameter : effect.parameters) {
+                parameters.add(typeName(parameter.type) + " " + parameter.javaName);
+                arguments.add(write(parameter.type, parameter.javaName));
+            }
+            open("public " + typeName(effect.result) + " " + effect.javaName + "("
+                    + String.join(", ", parameters) + ")");
+            line("return " + read(effect.result, "this.gateway.call(" + String.join(", ", arguments) + ")") + ";");
             close();
         }
         close();

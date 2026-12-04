@@ -109,6 +109,35 @@ final class GeneratedAdapterTest {
     }
 
     @Test
+    void addingEffectParameterBreaksStaleJava11Source(@TempDir Path temp) throws Exception {
+        Path laws = contract("contracts/ProviderQuotaRouter.laws.saul");
+        Path proof = contract("contracts/ProviderQuotaRouter.proof.saul");
+        String machine = "ProviderQuotaRouter";
+        Path generated = ContractGenerator.generate(laws, proof, machine, PACKAGE, temp.resolve("original"));
+        Path use = temp.resolve("ProviderStub.java");
+        Files.writeString(use, String.join("\n", "import dev.saul4j.generated.ProviderQuotaRouterAdapter.*;",
+                "public class ProviderStub {",
+                "  public ResultNatSymbol query(Context context, Account account, Topic topic) {",
+                "    return context.effects().providerQuery(account, topic);", "  }", "}"));
+        Compilation valid = compile(generated, use, temp.resolve("valid"));
+        assertEquals(0, valid.status, valid.output);
+
+        Path changedLaws = temp.resolve(laws.getFileName());
+        Path changedProof = temp.resolve(proof.getFileName());
+        Files.writeString(changedLaws, Files.readString(laws).replace(
+                "effect provider_query(account: Account, topic: Topic)",
+                "effect provider_query(account: Account, topic: Topic, units: Nat)"));
+        Files.writeString(changedProof, Files.readString(proof)
+                .replace("def provider_query(self, account: Account, topic: Topic)",
+                        "def provider_query(self, account: Account, topic: Topic, units: Nat)")
+                .replaceAll("provider_query\\(([^()]+), topic\\)", "provider_query($1, topic, 1)"));
+        Path updated = ContractGenerator.generate(changedLaws, changedProof, machine, PACKAGE, temp.resolve("updated"));
+        Compilation stale = compile(updated, use, temp.resolve("stale-effect"));
+        assertNotEquals(0, stale.status);
+        assertTrue(stale.output.contains("providerQuery"), stale.output);
+    }
+
+    @Test
     void compilesGeneratedRecursiveGenericValuesAtJava11(@TempDir Path temp) throws Exception {
         Path laws = temp.resolve("TreeStore.laws.saul");
         Path proof = temp.resolve("TreeStore.proof.saul");

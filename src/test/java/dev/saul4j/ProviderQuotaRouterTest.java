@@ -3,6 +3,7 @@ package dev.saul4j;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter.Account;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter.OptionAccount;
+import dev.saul4j.generated.ProviderQuotaRouterAdapter.ResultNatSymbol;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter.Topic;
 import java.math.BigInteger;
 import java.nio.file.Files;
@@ -260,7 +261,7 @@ final class ProviderQuotaRouterTest {
             ReverseStore reverse = context.register(new ReverseStore());
             primaries.add(primary);
             reverses.add(reverse);
-            Router router = new Router(this, primary, reverse, new Provider(context.world(), scope.effects()));
+            Router router = new Router(this, primary, reverse, new Provider(context.world(), context.effects()));
             router.assign(Topic.T1, Account.FIRST);
             router.assign(Topic.T2, Account.SECOND);
             return SaulTransition.accepted(router);
@@ -445,9 +446,9 @@ final class ProviderQuotaRouterTest {
 
     static final class Provider {
         private final ProviderQuotaRouterAdapter.World world;
-        private final SaulWorldEffects effects;
+        private final ProviderQuotaRouterAdapter.Effects effects;
 
-        Provider(ProviderQuotaRouterAdapter.World world, SaulWorldEffects effects) {
+        Provider(ProviderQuotaRouterAdapter.World world, ProviderQuotaRouterAdapter.Effects effects) {
             this.world = world;
             this.effects = effects;
         }
@@ -464,10 +465,9 @@ final class ProviderQuotaRouterTest {
         }
 
         Query query(Account account, Topic topic) {
-            Map<?, ?> result = (Map<?, ?>) effects.call("provider_query", variant(account), variant(topic));
-            Object payload = ((List<?>) result.get("$args")).get(0);
-            if ("ok".equals(result.get("$variant"))) return new Query(((Number) payload).intValue(), null);
-            return new Query(0, (String) ((Map<?, ?>) payload).get("$sym"));
+            ResultNatSymbol result = effects.providerQuery(account, topic);
+            if (result instanceof ResultNatSymbol.Ok ok) return new Query(ok.value().intValueExact(), null);
+            return new Query(0, ((ResultNatSymbol.Err) result).error());
         }
     }
 

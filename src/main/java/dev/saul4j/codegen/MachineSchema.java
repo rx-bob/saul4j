@@ -15,6 +15,7 @@ final class MachineSchema {
             "String", "Object", "Boolean", "Throwable", "BigInteger", "Map", "List", "LinkedHashMap",
             "Objects", "Collections", "IllegalArgumentException", "SaulTransition", "SaulReplayScope", "SaulTypedMachine");
     private static final Set<String> RESERVED_WORLD_TYPES = Set.of("Context", "World", "SaulWorldView");
+    private static final Set<String> RESERVED_EFFECT_TYPES = Set.of("Effects", "SaulWorldEffects");
     private static final Set<String> RESERVED_MEMBERS = Set.of("build", "builder", "getClass", "toString",
             "hashCode", "equals", "clone", "finalize", "wait", "notify", "notifyAll");
     private static final Set<String> RESERVED_ACTIONS = Set.of("initialize", "observe", "machineName",
@@ -26,16 +27,18 @@ final class MachineSchema {
     final List<Member> state;
     final List<Member> world;
     final List<Variant> actions;
+    final List<Effect> effects;
     final List<ValueType> values;
 
     private MachineSchema(String machine, String interfaceName, List<Member> init, List<Member> state,
-                          List<Member> world, List<Variant> actions, List<ValueType> values) {
+                          List<Member> world, List<Variant> actions, List<Effect> effects, List<ValueType> values) {
         this.machine = machine;
         this.interfaceName = interfaceName;
         this.init = init;
         this.state = state;
         this.world = world;
         this.actions = actions;
+        this.effects = effects;
         this.values = values;
     }
 
@@ -52,7 +55,10 @@ final class MachineSchema {
         String machine = text(root.get("machine"));
         String interfaceName = identifier(machine, true) + "Adapter";
         boolean hasWorld = root.containsKey("world_type");
-        Resolver resolver = new Resolver(array(root.get("types")), interfaceName, hasWorld);
+        List<?> effectNodes = root.containsKey("effects") ? array(root.get("effects")) : List.of();
+        boolean hasEffects = !effectNodes.isEmpty();
+        if (hasEffects && !hasWorld) throw new IllegalArgumentException("effects require a world type");
+        Resolver resolver = new Resolver(array(root.get("types")), interfaceName, hasWorld, hasEffects);
         resolver.names.put(interfaceName, machine);
         Map<?, ?> state = resolver.node(integer(root.get("state_type")), "record");
         Map<?, ?> actions = resolver.node(integer(root.get("action_type")), "sum");
@@ -79,21 +85,36 @@ final class MachineSchema {
             Map<?, ?> world = resolver.node(integer(root.get("world_type")), "record");
             worldFields = resolver.members(world.get("fields"), Map.of());
         }
+        List<Effect> effects = new ArrayList<>();
+        Map<String, String> effectNames = new LinkedHashMap<>();
+        for (Object value : effectNodes) {
+            Map<?, ?> effect = object(value);
+            String wireName = text(effect.get("name"));
+            String javaName = identifier(wireName, false);
+            if (RESERVED_MEMBERS.contains(javaName)) {
+                throw new IllegalArgumentException("effect " + wireName + " uses reserved Java member " + javaName);
+            }
+            unique(effectNames, javaName, wireName);
+            effects.add(new Effect(wireName, javaName, resolver.members(effect.get("parameters"), Map.of()),
+                    resolver.resolve(integer(effect.get("result_type")), Map.of())));
+        }
         return new MachineSchema(machine, interfaceName, initMembers, fields, worldFields, actionList,
-                List.copyOf(resolver.types.values()));
+                List.copyOf(effects), List.copyOf(resolver.types.values()));
     }
 
     private static final class Resolver {
         final String interfaceName;
         final boolean hasWorld;
+        final boolean hasEffects;
         final Map<Integer, Map<?, ?>> graph = new LinkedHashMap<>();
         final Map<String, String> names = new LinkedHashMap<>();
         final Map<List<?>, ValueType> types = new LinkedHashMap<>();
         final Set<Integer> active = new HashSet<>();
 
-        Resolver(List<?> types, String interfaceName, boolean hasWorld) {
+        Resolver(List<?> types, String interfaceName, boolean hasWorld, boolean hasEffects) {
             this.interfaceName = interfaceName;
             this.hasWorld = hasWorld;
+            this.hasEffects = hasEffects;
             for (Object value : types) {
                 Map<?, ?> node = object(value);
                 int id = integer(node.get("id"));
@@ -114,7 +135,8 @@ final class MachineSchema {
 
         boolean reservedType(String name) {
             return RESERVED_TYPES.contains(name)
-                    || (hasWorld && RESERVED_WORLD_TYPES.contains(name));
+                    || (hasWorld && RESERVED_WORLD_TYPES.contains(name))
+                    || (hasEffects && RESERVED_EFFECT_TYPES.contains(name));
         }
 
         void registerName(String javaName, String sourceName) {
@@ -274,6 +296,20 @@ final class MachineSchema {
             this.javaName = javaName;
             this.typeName = typeName;
             this.members = members;
+        }
+    }
+
+    static final class Effect {
+        final String wireName;
+        final String javaName;
+        final List<Member> parameters;
+        final ValueType result;
+
+        Effect(String wireName, String javaName, List<Member> parameters, ValueType result) {
+            this.wireName = wireName;
+            this.javaName = javaName;
+            this.parameters = parameters;
+            this.result = result;
         }
     }
 
