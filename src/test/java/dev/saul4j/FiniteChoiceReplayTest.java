@@ -81,8 +81,14 @@ final class FiniteChoiceReplayTest {
     @Test
     void shrinkingPreservesTheObservedBranchForTheSameFieldFailure() {
         Fixture fixture = new Fixture(Mode.B_THEN_A_OTHER_FAULT);
-        SaulViolation violation = assertThrows(SaulConformanceException.class, () -> verify(fixture)).getViolation();
+        SaulViolation violation = new ConformanceRunner(NativeLoader.load(), new MachineAdapter(fixture)).assertViolation(
+                "LAWS", LAWS.getBytes(StandardCharsets.UTF_8), "PROOF", PROOF.getBytes(StandardCharsets.UTF_8),
+                "Choice", 42, 16, 40,
+                failure -> failure.isKind(SaulViolation.Kind.FIELD_MISMATCH) && "check".equals(failure.getAction()),
+                null);
         assertEquals("check", violation.getAction());
+        assertEquals(SaulViolation.Category.INTEGER, violation.getIdentity().getExpectedCategoryType());
+        assertEquals(SaulViolation.Category.INTEGER, violation.getIdentity().getActualCategoryType());
         assertEquals(List.of("reverse"), violation.getFieldPath());
         assertEquals(2L, violation.getExpected());
         assertEquals(99L, violation.getActual());

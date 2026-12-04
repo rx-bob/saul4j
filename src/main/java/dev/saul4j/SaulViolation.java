@@ -10,6 +10,33 @@ import java.util.Optional;
 
 /** Immutable evidence from a Java conformance failure. */
 public final class SaulViolation {
+    /** Native replay verdict kinds. The raw code remains available for UNKNOWN. */
+    public enum Kind {
+        MATCHED, STATUS_MISMATCH, FIELD_MISMATCH, REASON_MISMATCH, HOST_CRASH,
+        EFFECT_MISSING, EFFECT_EXTRA, EFFECT_ARGUMENTS, EFFECT_FORBIDDEN, EFFECT_ORDER, UNKNOWN;
+
+        private static Kind fromWire(String code) {
+            switch (code) {
+                case "matched": return MATCHED;
+                case "status_mismatch": return STATUS_MISMATCH;
+                case "field_mismatch": return FIELD_MISMATCH;
+                case "reason_mismatch": return REASON_MISMATCH;
+                case "host_crash": return HOST_CRASH;
+                case "effect_missing": return EFFECT_MISSING;
+                case "effect_extra": return EFFECT_EXTRA;
+                case "effect_arguments": return EFFECT_ARGUMENTS;
+                case "effect_forbidden": return EFFECT_FORBIDDEN;
+                case "effect_order": return EFFECT_ORDER;
+                default: return UNKNOWN;
+            }
+        }
+    }
+
+    public enum StatusDirection { MISSING_REJECTION, UNEXPECTED_REJECTION }
+
+    /** Shape of the expected or observed evidence in a replay verdict. */
+    public enum Category { NULL, INTEGER, BOOLEAN, SYMBOL, VARIANT, RECORD, LIST, TEXT, STATUS, REJECTION_REASON }
+
     private final long seed;
     private final String machine;
     private final Map<String, Object> originalTrace;
@@ -46,6 +73,8 @@ public final class SaulViolation {
     public Evidence getBestEvidence() { return bestEvidence; }
     public List<Throwable> getCleanupFailures() { return cleanupFailures; }
     public String getKind() { return identity.getKind(); }
+    public Kind getVerdictKind() { return identity.getVerdictKind(); }
+    public Optional<StatusDirection> getStatusDirection() { return identity.getStatusDirection(); }
     public String getAction() { return identity.getAction(); }
     public List<?> getFieldPath() { return identity.getFieldPath(); }
     public Object getExpected() { return bestEvidence.getExpected(); }
@@ -104,6 +133,8 @@ public final class SaulViolation {
         private final String machine;
         private final String action;
         private final String kind;
+        private final Kind verdictKind;
+        private final StatusDirection statusDirection;
         private final List<?> fieldPath;
         private final String lawName;
         private final String expectedCategory;
@@ -112,15 +143,17 @@ public final class SaulViolation {
         private final Map<String, Object> choices;
 
         private Identity(String machine, String action, String kind, List<?> fieldPath, String lawName,
-                         String expectedCategory, String actualCategory, String crashType, Map<String, Object> choices) {
+                         Object expected, Object actual, Throwable cause, Map<String, Object> choices) {
             this.machine = machine;
             this.action = action;
             this.kind = kind;
+            this.verdictKind = Kind.fromWire(kind);
+            this.statusDirection = statusDirection(verdictKind, expected, actual);
             this.fieldPath = List.copyOf(fieldPath);
             this.lawName = lawName;
-            this.expectedCategory = expectedCategory;
-            this.actualCategory = actualCategory;
-            this.crashType = crashType;
+            this.expectedCategory = category(verdictKind, expected);
+            this.actualCategory = category(verdictKind, actual);
+            this.crashType = verdictKind == Kind.HOST_CRASH && cause != null ? cause.getClass().getName() : null;
             this.choices = copyObject(choices);
         }
 
@@ -133,18 +166,29 @@ public final class SaulViolation {
                                            Map<String, Object> choices) {
             String kind = (String) verdict.get("kind");
             return new Identity(machine, (String) verdict.get("action"), kind, (List<?>) verdict.get("field_path"),
-                    (String) verdict.get("law"), category(kind, verdict.get("expected")),
-                    category(kind, verdict.get("actual")), "host_crash".equals(kind) && cause != null
-                            ? cause.getClass().getName() : null, choices);
+                    (String) verdict.get("law"), verdict.get("expected"), verdict.get("actual"), cause, choices);
         }
 
         public String getMachine() { return machine; }
         public String getAction() { return action; }
         public String getKind() { return kind; }
+        public Kind getVerdictKind() { return verdictKind; }
+        public Optional<StatusDirection> getStatusDirection() { return Optional.ofNullable(statusDirection); }
+        public boolean isKind(Kind kind) { return verdictKind == kind; }
         public List<?> getFieldPath() { return fieldPath; }
         public Optional<String> getLawName() { return Optional.ofNullable(lawName); }
         public String getExpectedCategory() { return expectedCategory; }
         public String getActualCategory() { return actualCategory; }
+        public Category getExpectedCategoryType() { return categoryType(expectedCategory); }
+        public Category getActualCategoryType() { return categoryType(actualCategory); }
+        public boolean expectsVariant(String constructor) { return expectedCategory.equals("variant:" + constructor); }
+        public boolean observesVariant(String constructor) { return actualCategory.equals("variant:" + constructor); }
+        public boolean expectsRejectionReason(String reason) {
+            return verdictKind == Kind.REASON_MISMATCH && expectedCategory.equals("value:" + reason);
+        }
+        public boolean observesRejectionReason(String reason) {
+            return verdictKind == Kind.REASON_MISMATCH && actualCategory.equals("value:" + reason);
+        }
         public Optional<String> getCrashType() { return Optional.ofNullable(crashType); }
         public Map<String, Object> getChoices() { return choices; }
 
@@ -169,8 +213,32 @@ public final class SaulViolation {
                     + (crashType == null ? "" : " from " + crashType);
         }
 
-        private static String category(String kind, Object evidence) {
-            if ("status_mismatch".equals(kind) || "reason_mismatch".equals(kind) || "host_crash".equals(kind)) {
+        private static StatusDirection statusDirection(Kind kind, Object expected, Object actual) {
+            if (kind != Kind.STATUS_MISMATCH) return null;
+            if ("rejected".equals(expected) && "accepted".equals(actual)) return StatusDirection.MISSING_REJECTION;
+            if ("accepted".equals(expected) && "rejected".equals(actual)) return StatusDirection.UNEXPECTED_REJECTION;
+            return null;
+        }
+
+        private Category categoryType(String category) {
+            int separator = category.indexOf(':');
+            String type = separator < 0 ? category : category.substring(0, separator);
+            switch (type) {
+                case "null": return Category.NULL;
+                case "integer": return Category.INTEGER;
+                case "boolean": return Category.BOOLEAN;
+                case "symbol": return Category.SYMBOL;
+                case "variant": return Category.VARIANT;
+                case "record": return Category.RECORD;
+                case "list": return Category.LIST;
+                case "text": return Category.TEXT;
+                case "value": return verdictKind == Kind.REASON_MISMATCH ? Category.REJECTION_REASON : Category.STATUS;
+                default: throw new IllegalStateException("Unknown evidence category: " + type);
+            }
+        }
+
+        private static String category(Kind kind, Object evidence) {
+            if (kind == Kind.STATUS_MISMATCH || kind == Kind.REASON_MISMATCH || kind == Kind.HOST_CRASH) {
                 return evidence == null ? "null" : "value:" + evidence;
             }
             if (evidence == null) return "null";

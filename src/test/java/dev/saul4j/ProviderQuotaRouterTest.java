@@ -35,6 +35,15 @@ final class ProviderQuotaRouterTest {
         Fixture reverse = new Fixture(Variant.RESTORE_REVERSE);
         SaulViolation removed = SaulVerifier.assertViolation(reverse, failure ->
                 field(failure, "remove", "reverse", "t1"));
+        SaulViolation raw = SaulVerifier.assertViolation(new Fixture(Variant.RESTORE_REVERSE), failure ->
+                MACHINE.equals(failure.getMachine()) && "remove".equals(failure.getAction())
+                        && "field_mismatch".equals(failure.getKind())
+                        && failure.getFieldPath().equals(List.of("reverse", "t1"))
+                        && "variant:none".equals(failure.getExpectedCategory())
+                        && "variant:some".equals(failure.getActualCategory()));
+        assertEquals(raw.getOriginalEvidence().getVerdict(), removed.getOriginalEvidence().getVerdict());
+        assertEquals(raw.getBestEvidence().getVerdict(), removed.getBestEvidence().getVerdict());
+        assertEquals(raw.getLocation(), removed.getLocation());
         assertTrue(reverse.writes.stream().anyMatch(event -> event.action().equals("remove") && event.topic() == Topic.T1
                 && event.primary() == null && event.reverse() == Account.FIRST));
         assertTrue(steps(removed.getBestTrace()).size() <= steps(removed.getOriginalTrace()).size());
@@ -88,10 +97,10 @@ final class ProviderQuotaRouterTest {
         CoverageFixture stale = new CoverageFixture(Variant.STALE_CACHE);
         SaulViolation expiry = SaulVerifier.assertViolation(stale, failure ->
                 MACHINE.equals(failure.getMachine()) && "route".equals(failure.getAction())
-                        && "field_mismatch".equals(failure.getKind())
+                        && failure.isKind(SaulViolation.Kind.FIELD_MISMATCH)
                         && failure.getFieldPath().equals(List.of("primary", "t1", "$args", 0L))
-                        && "variant:second".equals(failure.getExpectedCategory())
-                        && "variant:first".equals(failure.getActualCategory()),
+                        && failure.expectsVariant("second")
+                        && failure.observesVariant("first"),
                 new SaulWitnessOptions(witness, 0, 0, 0));
         assertTrue(steps(expiry.getBestTrace()).size() <= steps(expiry.getOriginalTrace()).size());
         long days = steps(expiry.getBestTrace()).stream().filter(step -> actionName(step).equals("advance_day")).count();
@@ -204,9 +213,9 @@ final class ProviderQuotaRouterTest {
 
     private static boolean field(SaulViolation.Identity failure, String action, String store, String topic) {
         return MACHINE.equals(failure.getMachine()) && action.equals(failure.getAction())
-                && "field_mismatch".equals(failure.getKind()) && failure.getFieldPath().equals(List.of(store, topic))
-                && "variant:none".equals(failure.getExpectedCategory())
-                && "variant:some".equals(failure.getActualCategory());
+                && failure.isKind(SaulViolation.Kind.FIELD_MISMATCH)
+                && failure.getFieldPath().equals(List.of(store, topic))
+                && failure.expectsVariant("none") && failure.observesVariant("some");
     }
 
     private static List<?> steps(Map<String, Object> trace) { return (List<?>) trace.get("steps"); }

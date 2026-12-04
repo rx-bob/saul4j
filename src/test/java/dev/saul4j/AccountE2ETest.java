@@ -85,6 +85,8 @@ final class AccountE2ETest {
     void shrinksBoundaryBugToOneStep() {
         SaulConformanceException error = conformanceFailure(BoundaryBug.class);
         assertEquals("status_mismatch", error.getViolation().getKind());
+        assertEquals(SaulViolation.StatusDirection.UNEXPECTED_REJECTION,
+                error.getViolation().getStatusDirection().orElseThrow());
         assertInstanceOf(IllegalArgumentException.class, error.getCause());
         assertEquals("exact withdrawal denied", error.getCause().getMessage());
         List<?> steps = failingSteps(error.getViolation());
@@ -95,6 +97,7 @@ final class AccountE2ETest {
     @Test
     void shrinksFrozenAccountBugToTwoSteps() {
         SaulViolation violation = conformanceFailure(FrozenBug.class).getViolation();
+        assertEquals(SaulViolation.StatusDirection.MISSING_REJECTION, violation.getStatusDirection().orElseThrow());
         List<?> steps = failingSteps(violation);
         assertEquals("withdraw", violation.getIdentity().getAction());
         assertEquals("step 2 (withdraw)", violation.getLocation());
@@ -117,12 +120,15 @@ final class AccountE2ETest {
     void distinguishesWrongReasonCrashAndRejectedWrite() {
         SaulConformanceException wrong = conformanceFailure(WrongReason.class);
         assertEquals("reason_mismatch", wrong.getViolation().getKind());
+        assertTrue(wrong.getViolation().getIdentity().expectsRejectionReason("zero_deposit"));
+        assertTrue(wrong.getViolation().getIdentity().observesRejectionReason("account_frozen"));
         assertEquals("zero_deposit", wrong.getViolation().getExpected());
         assertEquals("account_frozen", wrong.getViolation().getActual());
 
         SaulConformanceException crash = conformanceFailure(CrashOnDeposit.class);
         assertEquals("host_crash", crash.getViolation().getKind());
         assertInstanceOf(NullPointerException.class, crash.getCause());
+        assertSame(crash.getCause(), crash.getViolation().getBestEvidence().getCause().orElseThrow());
 
         SaulConformanceException write = conformanceFailure(WriteOnReject.class);
         assertEquals("field_mismatch", write.getViolation().getKind());
