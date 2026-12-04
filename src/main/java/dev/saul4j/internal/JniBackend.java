@@ -24,6 +24,7 @@ public final class JniBackend implements NativeBackend {
     @Override public native byte[] replayWorldRead(long replay, byte[] field);
     @Override public native byte[] replayApplyEnvironment(long replay, byte[] action);
     @Override public native byte[] replayCallEffect(long replay, byte[] effect);
+    @Override public native byte[] replayNextAction(long replay, long seed);
     @Override public native void replayFree(long replay);
     @Override public native long shrinkerStart(long bundle, byte[] machine, byte[] failingTrace);
     @Override public native byte[] shrinkerNext(long shrinker);

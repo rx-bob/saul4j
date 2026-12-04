@@ -42,6 +42,7 @@ final class PanamaBackend implements NativeBackend {
         static final MethodHandle WORLD_READ = result("replay_world_read", ValueLayout.ADDRESS, BYTES);
         static final MethodHandle APPLY_ENVIRONMENT = result("replay_apply_environment", ValueLayout.ADDRESS, BYTES);
         static final MethodHandle CALL_EFFECT = result("replay_call_effect", ValueLayout.ADDRESS, BYTES);
+        static final MethodHandle NEXT_ACTION = result("replay_next_action", ValueLayout.ADDRESS, ValueLayout.JAVA_LONG);
         static final MethodHandle FREE_REPLAY = bind("replay_free", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
         static final MethodHandle START = bind("shrinker_start", FunctionDescriptor.of(ValueLayout.ADDRESS,
                 ValueLayout.ADDRESS, BYTES, BYTES));
@@ -200,6 +201,12 @@ final class PanamaBackend implements NativeBackend {
 
     @Override public byte[] replayCallEffect(long replay, byte[] effect) {
         return replayCall(Functions.CALL_EFFECT, replay, effect);
+    }
+
+    @Override public byte[] replayNextAction(long replay, long seed) {
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(Functions.NEXT_ACTION, arena, MemorySegment.ofAddress(replay), seed));
+        }
     }
 
     private static byte[] replayCall(MethodHandle operation, long replay, byte[] input) {

@@ -82,16 +82,20 @@ public final class ConformanceRunner {
                 throw new SaulVerificationException("Trace generation failed: " + JsonCodec.writeString(batch));
             }
             SaulConformanceException unexpected = null;
+            boolean incremental = Boolean.TRUE.equals(batch.get("incremental"));
+            int ordinal = 0;
             for (Object value : array(batch.get("traces"))) {
                 Map<String, Object> trace = object(value);
-                Divergence failure = replay(bundle, machineName, trace, coverage, NORMAL_REPLAY);
+                Long actionSeed = incremental ? seed + ordinal * (maxSteps + 1L) : null;
+                ordinal++;
+                Divergence failure = replay(bundle, machineName, trace, coverage, NORMAL_REPLAY, actionSeed, maxSteps);
                 if (failure == null) continue;
                 SaulViolation.Identity identity = failure.identity(machine);
                 if (expected == null || expected.test(identity)) {
-                    return new RunResult(shrink(bundle, machineName, seed, trace, failure, identity), null);
+                    return new RunResult(shrink(bundle, machineName, seed, failure.trace, failure, identity), null);
                 }
                 if (unexpected == null || failure.getSuppressed().length != 0) {
-                    unexpected = conformanceException(machine, seed, trace, trace, failure, failure);
+                    unexpected = conformanceException(machine, seed, failure.trace, failure.trace, failure, failure);
                 }
                 if (failure.getSuppressed().length != 0) break;
             }
@@ -135,7 +139,7 @@ public final class ConformanceRunner {
                     boolean reproduces = candidate != null && identity.equals(candidate.identity(identity.getMachine()));
                     backend.shrinkerReport(shrinker, reproduces);
                     if (reproduces) {
-                        best = proposalTrace;
+                        best = candidate.trace;
                         failure = candidate;
                     }
                 }
@@ -166,7 +170,7 @@ public final class ConformanceRunner {
     }
 
     private Divergence replayCandidate(long bundle, byte[] machine, Map<String, Object> trace) {
-        Divergence candidate = replay(bundle, machine, trace, 0, NORMAL_REPLAY);
+        Divergence candidate = replay(bundle, machine, trace, 0, NORMAL_REPLAY, null, 0);
         if (candidate != null && candidate.getSuppressed().length > 0) {
             Throwable[] failures = candidate.getSuppressed();
             ReplayCleanupFailure cleanup = new ReplayCleanupFailure(failures[0]);
@@ -176,7 +180,8 @@ public final class ConformanceRunner {
         return candidate;
     }
 
-    private Divergence replay(long bundle, byte[] machine, Map<String, Object> trace, long coverage, int purpose) {
+    private Divergence replay(long bundle, byte[] machine, Map<String, Object> trace, long coverage, int purpose,
+                              Long actionSeed, int maxSteps) {
         long replay = coverage == 0 ? backend.replayStart(bundle, machine) : backend.replayStartCovered(coverage, purpose);
         if (replay == 0) throw new SaulVerificationException("libsaul could not start a replay session");
         boolean replayCompleted = false;
@@ -187,7 +192,7 @@ public final class ConformanceRunner {
                      (name, arguments) -> replayResponse("invoke effect " + name,
                              backend.replayCallEffect(replay,
                                      JsonCodec.write(Map.of("name", name, "args", List.of(arguments))))).get("result"))) {
-            Divergence failure = replayTrace(replay, trace, scope);
+            Divergence failure = replayTrace(replay, trace, scope, actionSeed, maxSteps);
             replayCompleted = true;
             if (failure != null) throw failure;
             return null;
@@ -202,62 +207,89 @@ public final class ConformanceRunner {
         }
     }
 
-    private Divergence replayTrace(long replay, Map<String, Object> trace, SaulReplayScope scope) {
+    private Divergence replayTrace(long replay, Map<String, Object> trace, SaulReplayScope scope,
+                                   Long actionSeed, int maxSteps) {
+        boolean incremental = actionSeed != null;
+        ReplayEvidence evidence = new ReplayEvidence(trace, incremental || Boolean.TRUE.equals(trace.get("incremental")));
         List<?> args = array(trace.get("init_args"));
         Map<String, Object> started = replayResponse("begin init",
                 backend.replayBeginInit(replay, JsonCodec.write(args)));
         List<String> fields = new ArrayList<>();
-        for (Object field : array(started.get("state_fields"))) {
-            fields.add((String) field);
-        }
+        for (Object field : array(started.get("state_fields"))) fields.add((String) field);
+
         MachineAdapter.StepResult actual;
         byte[] observation;
         try {
             actual = adapter.initialize(args, scope);
             observation = adapter.observation(actual, null, fields);
         } catch (Throwable crash) {
-            return finishInit(replay, JsonCodec.write(Map.of("status", "host_crash")), crash);
+            return finishInit(replay, evidence, JsonCodec.write(Map.of("status", "host_crash")), crash);
         }
-        Divergence mismatch = finishInit(replay, observation, actual.getCause());
+        Divergence mismatch = finishInit(replay, evidence, observation, actual.getCause());
         if (mismatch != null || !actual.isAccepted()) return mismatch;
         Object subject = actual.getState();
 
-        int index = 0;
-        for (Object value : array(trace.get("steps"))) {
-            Map<String, Object> step = object(value);
+        List<?> planned = array(trace.get("steps"));
+        int limit = incremental ? maxSteps : planned.size();
+        for (int index = 0; index < limit; index++) {
+            Map<String, Object> step;
+            if (incremental) {
+                Map<String, Object> sampled = replayResponse("generate next action", backend.replayNextAction(replay, actionSeed + index));
+                if (sampled.get("action") == null) break;
+                step = Boolean.TRUE.equals(sampled.get("environment"))
+                        ? Map.of("action", sampled.get("action"), "environment", true)
+                        : Map.of("action", sampled.get("action"));
+            } else {
+                step = object(planned.get(index));
+            }
+            if (evidence.recordsInputs) evidence.executed.add(step);
             Map<String, Object> action = object(step.get("action"));
             String name = (String) action.get("name");
-            String location = "step " + (++index) + " (" + name + ")";
+            String location = "step " + (index + 1) + " (" + name + ")";
             if (Boolean.TRUE.equals(step.get("environment"))) {
-                replayResponse("apply environment " + location, backend.replayApplyEnvironment(replay, JsonCodec.write(action)));
+                Map<String, Object> result = replayResponse("apply environment " + location,
+                        backend.replayApplyEnvironment(replay, JsonCodec.write(action)));
+                evidence.observations.add(Map.of("environment", true, "action", action, "verdict", result));
                 continue;
             }
+
             List<?> actionArgs = array(action.get("args"));
             replayResponse("begin " + location, backend.replayBeginAction(replay, JsonCodec.write(action)));
             try {
                 actual = adapter.step(subject, name, actionArgs);
                 observation = adapter.observation(actual, subject, fields);
             } catch (Throwable crash) {
-                return finishAction(replay, location, JsonCodec.write(Map.of("status", "host_crash")), crash);
+                return finishAction(replay, evidence, action, location, JsonCodec.write(Map.of("status", "host_crash")), crash);
             }
-            mismatch = finishAction(replay, location, observation, actual.getCause());
+            mismatch = finishAction(replay, evidence, action, location, observation, actual.getCause());
             if (mismatch != null) return mismatch;
             if (actual.isAccepted()) subject = actual.getState();
         }
         return null;
     }
 
-    private Divergence finishInit(long replay, byte[] observation, Throwable cause) {
-        return verdict("init", backend.replayFinishInit(replay, observation), cause);
+    private Divergence finishInit(long replay, ReplayEvidence evidence, byte[] observation, Throwable cause) {
+        return recordVerdict(evidence, null, "init", observation, backend.replayFinishInit(replay, observation), cause);
     }
 
-    private Divergence finishAction(long replay, String location, byte[] observation, Throwable cause) {
-        return verdict(location, backend.replayFinishAction(replay, observation), cause);
+    private Divergence finishAction(long replay, ReplayEvidence evidence, Map<String, Object> action,
+                                    String location, byte[] observation, Throwable cause) {
+        return recordVerdict(evidence, action, location, observation, backend.replayFinishAction(replay, observation), cause);
     }
 
-    private static Divergence verdict(String location, byte[] response, Throwable cause) {
+    private static Divergence recordVerdict(ReplayEvidence evidence, Map<String, Object> action,
+                                             String location, byte[] observation, byte[] response, Throwable cause) {
         Map<String, Object> verdict = replayResponse("finish " + location, response);
-        return "matched".equals(verdict.get("kind")) ? null : new Divergence(location, verdict, cause);
+        if (action == null) {
+            evidence.trace.put("init_observation", JsonCodec.parse(observation));
+            evidence.trace.put("init_verdict", verdict);
+        } else {
+            evidence.observations.add(Map.of("action", action, "observation", JsonCodec.parse(observation), "verdict", verdict));
+            if (verdict.containsKey("choice_paths")) {
+                evidence.recordChoices((String) action.get("name"), verdict.get("choice_paths"));
+            }
+        }
+        return "matched".equals(verdict.get("kind")) ? null : new Divergence(location, verdict, cause, evidence);
     }
 
     private static Map<String, Object> replayResponse(String operation, byte[] response) {
@@ -377,8 +409,8 @@ public final class ConformanceRunner {
 
         private SaulConformanceException attempt(Map<String, Object> trace) {
             if (!attempted.add(JsonCodec.writeString(trace))) return null;
-            Divergence failure = replay(bundle, machineName, trace, coverage, WITNESS_REPLAY);
-            if (failure != null) return shrink(bundle, machineName, seed, trace, failure, failure.identity(machine));
+            Divergence failure = replay(bundle, machineName, trace, coverage, WITNESS_REPLAY, null, 0);
+            if (failure != null) return shrink(bundle, machineName, seed, failure.trace, failure, failure.identity(machine));
             SaulCoverageReport previous = current;
             current = new SaulCoverageReport(coverageReport(coverage, required));
             List<Map<String, Object>> actual = current.getTargets();
@@ -416,23 +448,50 @@ public final class ConformanceRunner {
         }
     }
 
+    private static final class ReplayEvidence {
+        final Map<String, Object> trace;
+        final boolean recordsInputs;
+        final List<Map<String, Object>> executed = new ArrayList<>();
+        final List<Map<String, Object>> observations = new ArrayList<>();
+        final Map<String, List<Object>> choices = new LinkedHashMap<>();
+
+        void recordChoices(String action, Object paths) {
+            List<Object> encountered = choices.computeIfAbsent(action, unused -> new ArrayList<>());
+            if (!encountered.contains(paths)) encountered.add(paths);
+        }
+
+        ReplayEvidence(Map<String, Object> trace, boolean incremental) {
+            this.trace = new LinkedHashMap<>(trace);
+            this.recordsInputs = incremental;
+            this.trace.put("observations", observations);
+            if (incremental) {
+                this.trace.put("incremental", true);
+                this.trace.put("steps", executed);
+            }
+        }
+    }
+
     private static final class Divergence extends Exception {
         private static final long serialVersionUID = 1L;
         final String location;
         final Map<String, Object> verdict;
+        final Map<String, Object> trace;
+        final Map<String, Object> choices;
 
-        Divergence(String location, Map<String, Object> verdict, Throwable cause) {
+        Divergence(String location, Map<String, Object> verdict, Throwable cause, ReplayEvidence evidence) {
             super(null, cause, true, false);
             this.location = location;
             this.verdict = verdict;
+            this.trace = evidence.trace;
+            this.choices = new LinkedHashMap<>(evidence.choices);
         }
 
         SaulViolation.Evidence evidence() {
-            return new SaulViolation.Evidence(location, verdict, getCause());
+            return new SaulViolation.Evidence(location, verdict, getCause(), choices);
         }
 
         SaulViolation.Identity identity(String machine) {
-            return SaulViolation.Identity.fromVerdict(machine, verdict, getCause());
+            return SaulViolation.Identity.fromVerdict(machine, verdict, getCause(), choices);
         }
     }
 }

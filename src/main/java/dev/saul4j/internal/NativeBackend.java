@@ -21,6 +21,7 @@ public interface NativeBackend {
     byte[] replayWorldRead(long replay, byte[] field);
     byte[] replayApplyEnvironment(long replay, byte[] action);
     byte[] replayCallEffect(long replay, byte[] effect);
+    byte[] replayNextAction(long replay, long seed);
     void replayFree(long replay);
     long shrinkerStart(long bundle, byte[] machine, byte[] failingTrace);
     byte[] shrinkerNext(long shrinker);
