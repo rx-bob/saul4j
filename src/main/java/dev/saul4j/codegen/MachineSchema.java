@@ -1,5 +1,6 @@
 package dev.saul4j.codegen;
 
+import dev.saul4j.codegen.ContractGenerator.NumericMode;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -44,6 +45,10 @@ final class MachineSchema {
     }
 
     static MachineSchema read(Object document) {
+        return read(document, NumericMode.BIG_INTEGER);
+    }
+
+    static MachineSchema read(Object document, NumericMode numericMode) {
         Map<?, ?> root = object(document);
         if (!Boolean.TRUE.equals(root.get("ok"))) {
             throw new IllegalArgumentException("libsaul could not describe the verified machine: " + root.get("error"));
@@ -59,7 +64,7 @@ final class MachineSchema {
         List<?> effectNodes = root.containsKey("effects") ? array(root.get("effects")) : List.of();
         boolean hasEffects = !effectNodes.isEmpty();
         if (hasEffects && !hasWorld) throw new IllegalArgumentException("effects require a world type");
-        Resolver resolver = new Resolver(array(root.get("types")), interfaceName, hasWorld, hasEffects);
+        Resolver resolver = new Resolver(array(root.get("types")), interfaceName, hasWorld, hasEffects, numericMode);
         resolver.names.put(interfaceName, machine);
         Map<?, ?> state = resolver.node(integer(root.get("state_type")), "record");
         Map<?, ?> actions = resolver.node(integer(root.get("action_type")), "sum");
@@ -116,15 +121,17 @@ final class MachineSchema {
         final String interfaceName;
         final boolean hasWorld;
         final boolean hasEffects;
+        final NumericMode numericMode;
         final Map<Integer, Map<?, ?>> graph = new LinkedHashMap<>();
         final Map<String, String> names = new LinkedHashMap<>();
         final Map<List<?>, ValueType> types = new LinkedHashMap<>();
         final Set<Integer> active = new HashSet<>();
 
-        Resolver(List<?> types, String interfaceName, boolean hasWorld, boolean hasEffects) {
+        Resolver(List<?> types, String interfaceName, boolean hasWorld, boolean hasEffects, NumericMode numericMode) {
             this.interfaceName = interfaceName;
             this.hasWorld = hasWorld;
             this.hasEffects = hasEffects;
+            this.numericMode = numericMode;
             for (Object value : types) {
                 Map<?, ?> node = object(value);
                 int id = integer(node.get("id"));
@@ -176,7 +183,7 @@ final class MachineSchema {
             Map<?, ?> node = node(id, null);
             switch (text(node.get("kind"))) {
                 case "scalar":
-                    return ValueType.scalar(text(node.get("name")), node.get("bounds"));
+                    return ValueType.scalar(text(node.get("name")), node.get("bounds"), numericMode);
                 case "record":
                 case "sum":
                     return declaration(id, List.of());
@@ -353,7 +360,7 @@ final class MachineSchema {
             this.kind = kind;
         }
 
-        static ValueType scalar(String name, Object rawBounds) {
+        static ValueType scalar(String name, Object rawBounds, NumericMode numericMode) {
             String javaType;
             switch (name) {
                 case "Nat":
@@ -374,6 +381,12 @@ final class MachineSchema {
                 if (lower.compareTo(upper) > 0 || (name.equals("Nat") && lower.signum() < 0)) {
                     throw new IllegalArgumentException("invalid " + name + " bounds");
                 }
+                if (numericMode == NumericMode.COMPACT) {
+                    // BigInteger.bitLength excludes the sign bit, including for negative endpoints.
+                    int bits = Math.max(lower.bitLength(), upper.bitLength());
+                    if (bits <= 31) javaType = "int";
+                    else if (bits <= 63) javaType = "long";
+                }
             }
             String label = lower == null ? name : name + "(" + lower + ".." + upper + ")";
             String suffix = lower == null ? name : name + endpointSuffix(lower) + "To" + endpointSuffix(upper);
@@ -382,6 +395,10 @@ final class MachineSchema {
             type.lower = lower;
             type.upper = upper;
             return type;
+        }
+
+        boolean isPrimitiveInteger() {
+            return javaType.equals("int") || javaType.equals("long");
         }
 
         private static String endpointSuffix(BigInteger value) {

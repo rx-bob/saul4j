@@ -200,7 +200,11 @@ final class JavaSource {
             line("if (!(other instanceof " + name + ")) return false;");
             line(name + " value = (" + name + ") other;");
             List<String> comparisons = new ArrayList<>();
-            for (Member field : members) comparisons.add("this." + field.javaName + ".equals(value." + field.javaName + ")");
+            for (Member field : members) {
+                String left = "this." + field.javaName;
+                String right = "value." + field.javaName;
+                comparisons.add(field.type.isPrimitiveInteger() ? left + " == " + right : left + ".equals(" + right + ")");
+            }
             line("return " + String.join(" && ", comparisons) + ";");
         }
         close();
@@ -211,7 +215,7 @@ final class JavaSource {
         line("public static Builder builder() { return new Builder(); }");
         line("");
         open("public static final class Builder");
-        for (Member field : members) line("private " + typeName(field.type) + " " + field.javaName + ";");
+        for (Member field : members) line("private " + boxedTypeName(field.type) + " " + field.javaName + ";");
         if (!members.isEmpty()) line("");
         for (Member field : members) {
             open("public Builder " + field.javaName + "(" + typeName(field.type) + " value)");
@@ -248,14 +252,15 @@ final class JavaSource {
 
     private void optionHelpers(ValueType option) {
         String name = option.javaType;
-        String element = typeName(option.typeArguments.get(0));
-        line("static " + name + " some(" + element + " value) { return Some.builder().value(value).build(); }");
+        ValueType element = option.typeArguments.get(0);
+        String boxed = boxedTypeName(element);
+        line("static " + name + " some(" + typeName(element) + " value) { return Some.builder().value(value).build(); }");
         line("static " + name + " none() { return None.builder().build(); }");
-        line("static " + name + " ofNullable(" + element + " value) { return value == null ? none() : some(value); }");
-        open("static " + name + " fromOptional(java.util.Optional<? extends " + element + "> value)");
+        line("static " + name + " ofNullable(" + boxed + " value) { return value == null ? none() : some(value); }");
+        open("static " + name + " fromOptional(java.util.Optional<? extends " + boxed + "> value)");
         line("return ofNullable(value.orElse(null));");
         close();
-        open("default java.util.Optional<" + element + "> toOptional()");
+        open("default java.util.Optional<" + boxed + "> toOptional()");
         line("if (this instanceof Some) return java.util.Optional.of(((Some) this).value());");
         line("if (this instanceof None) return java.util.Optional.empty();");
         line("throw new IllegalArgumentException(\"Unsupported " + name + " variant \" + this);");
@@ -430,8 +435,16 @@ final class JavaSource {
     }
 
     private String typeName(ValueType value) {
-        if (value.kind.equals("map")) return "Map<" + typeName(value.keyType) + ", " + typeName(value.valueType) + ">";
+        if (value.kind.equals("map")) return "Map<" + boxedTypeName(value.keyType) + ", " + boxedTypeName(value.valueType) + ">";
         return value.kind.equals("scalar") ? value.javaType : adapterName + "." + value.javaType;
+    }
+
+    private String boxedTypeName(ValueType value) {
+        switch (value.javaType) {
+            case "int": return "java.lang.Integer";
+            case "long": return "java.lang.Long";
+            default: return typeName(value);
+        }
     }
 
     private static String read(ValueType type, String expression) {
@@ -440,8 +453,10 @@ final class JavaSource {
             case "Nat":
             case "Int":
                 if (type.lower != null) {
-                    return "_boundedInteger(" + expression + ", " + literal(type.lower.toString())
+                    String checked = "_boundedInteger(" + expression + ", " + literal(type.lower.toString())
                             + ", " + literal(type.upper.toString()) + ")";
+                    if (type.isPrimitiveInteger()) return checked + "." + type.javaType + "ValueExact()";
+                    return checked;
                 }
                 return "_integer(" + expression + ")";
             case "Bool": return "(Boolean) " + expression;
@@ -453,6 +468,7 @@ final class JavaSource {
     private static String write(ValueType type, String expression) {
         if (!type.kind.equals("scalar")) return "_write" + type.javaType + "(" + expression + ")";
         if (type.scalarName.equals("Symbol")) return "Map.of(\"$sym\", " + expression + ")";
+        if (type.isPrimitiveInteger()) return "BigInteger.valueOf(" + expression + ")";
         return expression;
     }
 

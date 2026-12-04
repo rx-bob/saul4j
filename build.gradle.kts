@@ -68,18 +68,24 @@ tasks.jar {
     manifest.attributes["Multi-Release"] = "true"
 }
 
-fun generateTestAdapter(machine: String, contracts: File = file("src/test/resources/contracts")) = tasks.register<JavaExec>("generate${machine}Adapter") {
+fun generateTestAdapter(
+    machine: String,
+    contracts: File = file("src/test/resources/contracts"),
+    packageName: String = "dev.saul4j.generated",
+    compact: Boolean = false,
+) = tasks.register<JavaExec>("generate${machine}${if (compact) "Compact" else ""}Adapter") {
     val laws = contracts.resolve("$machine.laws.saul")
     val proof = contracts.resolve("$machine.proof.saul")
-    val output = layout.buildDirectory.dir("generated/saul/test/$machine")
+    val output = layout.buildDirectory.dir("generated/saul/test/${if (compact) "$machine-compact" else machine}")
     inputs.files(laws, proof).withPathSensitivity(PathSensitivity.RELATIVE)
     outputs.dir(output)
     classpath = files(tasks.jar)
     mainClass.set("dev.saul4j.codegen.ContractGenerator")
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     args("--laws", laws.absolutePath, "--proof", proof.absolutePath, "--machine", machine,
-        "--package", "dev.saul4j.generated", "--output", output.get().asFile.absolutePath)
+        "--package", packageName, "--output", output.get().asFile.absolutePath)
     if (machine == "Router" || machine == "Account") args("--resource-root", contracts.parentFile.absolutePath)
+    if (compact) args("--numeric-mode", "compact")
     doFirst { delete(output) }
 }
 
@@ -90,6 +96,10 @@ for (machine in listOf("Account", "Router")) {
 for (machine in listOf("FiniteTopicRouter", "BoundedQuota", "ProviderQuotaRouter")) {
     sourceSets.test.get().java.srcDir(generateTestAdapter(machine, libsaul.resolve("tests/fixtures")))
 }
+
+sourceSets.test.get().java.srcDir(generateTestAdapter(
+    "BoundedQuota", libsaul.resolve("tests/fixtures"), "dev.saul4j.generated.compact", compact = true,
+))
 
 fun Test.withPackagedNativeLibrary() {
     dependsOn(tasks.jar)

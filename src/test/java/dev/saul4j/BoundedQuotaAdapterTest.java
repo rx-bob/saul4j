@@ -37,6 +37,79 @@ final class BoundedQuotaAdapterTest {
         }
     }
 
+    @Test
+    void compactAdapterKeepsWireValuesAndDistinguishesZeroFromMissing() throws Throwable {
+        Quota standard = new Quota(false);
+        CompactQuota compact = new CompactQuota(false);
+        try (SaulReplayScope scope = new SaulReplayScope()) {
+            List<?> wire = List.of(0, 7, -3, -8, 7);
+            assertEquals(standard.snapshot(standard.invokeInit(wire, scope).getSubject()),
+                    compact.snapshot(compact.invokeInit(wire, scope).getSubject()));
+            assertThrows(IllegalArgumentException.class, () -> compact.invokeInit(List.of(0, 8, -3, -8, 7), scope));
+            assertThrows(IllegalArgumentException.class, () -> compact.invokeInit(
+                    List.of(BigInteger.ONE.shiftLeft(64), 7, -3, -8, 7), scope));
+        }
+        NullPointerException missing = assertThrows(NullPointerException.class,
+                () -> CompactQuota.InitArgs.builder().window(7).credit(-3).debt(-8).singleton(7).build());
+        assertEquals("capacity", missing.getMessage());
+        CompactQuota.InitArgs zero = CompactQuota.InitArgs.builder()
+                .capacity(0).window(7).credit(-3).debt(-8).singleton(7).build();
+        assertEquals(0, zero.capacity());
+    }
+
+    @Test
+    void compactReplayKeepsRawCapacityAndNativeObservationDiagnostics() {
+        CompactQuota compact = new CompactQuota(false);
+        SaulVerifier.verify(compact);
+        assertTrue(compact.delegate.acceptedRaw.contains(BigInteger.valueOf(30)));
+        assertTrue(compact.delegate.rejectedRaw.contains(BigInteger.valueOf(31)));
+        SaulVerificationException error = assertThrows(SaulVerificationException.class,
+                () -> SaulVerifier.verify(new CompactQuota(true)));
+        assertTrue(error.getMessage().contains("NumericOutOfBounds"), error.getMessage());
+    }
+
+    @SaulContract(laws = "contracts/BoundedQuota.laws.saul", proof = "contracts/BoundedQuota.proof.saul",
+            machine = "BoundedQuota", traces = 128, maxSteps = 15, seed = 42)
+    static final class CompactQuota implements dev.saul4j.generated.compact.BoundedQuotaAdapter<Account> {
+        final Quota delegate;
+
+        CompactQuota(boolean invalidObservation) {
+            this.delegate = new Quota(invalidObservation);
+        }
+
+        @Override public SaulTransition<Account> initialize(InitArgs args, SaulReplayScope scope) {
+            return delegate.initialize(Quota.InitArgs.builder()
+                    .capacity(BigInteger.valueOf(args.capacity())).window(BigInteger.valueOf(args.window()))
+                    .credit(BigInteger.valueOf(args.credit())).debt(BigInteger.valueOf(args.debt()))
+                    .singleton(BigInteger.valueOf(args.singleton())).build(), scope);
+        }
+
+        @Override public SaulTransition<Account> setCapacity(Account subject, SetCapacityArgs args) {
+            return delegate.setCapacity(subject, Quota.SetCapacityArgs.builder().raw(args.raw()).build());
+        }
+
+        @Override public SaulTransition<Account> increase(Account subject) {
+            return delegate.increase(subject);
+        }
+
+        @Override public SaulTransition<Account> tick(Account subject) {
+            return delegate.tick(subject);
+        }
+
+        @Override public SaulTransition<Account> setOffsets(Account subject, SetOffsetsArgs args) {
+            return delegate.setOffsets(subject, Quota.SetOffsetsArgs.builder()
+                    .credit(BigInteger.valueOf(args.credit())).debt(BigInteger.valueOf(args.debt())).build());
+        }
+
+        @Override public Observation observe(Account subject) {
+            Quota.Observation observed = delegate.observe(subject);
+            return State.builder().capacity(observed.capacity().intValueExact())
+                    .ttl(observed.ttl().intValueExact()).window(observed.window().intValueExact())
+                    .credit(observed.credit().intValueExact()).debt(observed.debt().intValueExact())
+                    .singleton(observed.singleton().intValueExact()).build();
+        }
+    }
+
     @SaulContract(laws = "contracts/BoundedQuota.laws.saul", proof = "contracts/BoundedQuota.proof.saul",
             machine = "BoundedQuota", traces = 128, maxSteps = 15, seed = 42)
     static final class Quota implements BoundedQuotaAdapter<Account> {

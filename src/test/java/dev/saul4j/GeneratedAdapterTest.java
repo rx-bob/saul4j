@@ -6,7 +6,10 @@ import dev.saul4j.internal.JsonCodec;
 import dev.saul4j.internal.NativeBackend;
 import dev.saul4j.internal.NativeLoader;
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -356,6 +359,109 @@ final class GeneratedAdapterTest {
         Compilation ordinary = compile(adapter, use, temp.resolve("ordinary"));
         assertNotEquals(0, ordinary.status);
         assertTrue(ordinary.output.contains("none"), ordinary.output);
+    }
+
+    @Test
+    void compactIntegerRangesCompileAtJava11AndDecodeNestedValuesExactly(@TempDir Path temp) throws Exception {
+        Path laws = temp.resolve("Ranges.laws.saul");
+        Path proof = temp.resolve("Ranges.proof.saul");
+        Files.writeString(laws, """
+                type Topic
+                  t1
+                  t2
+                end
+                machine Ranges
+                  field exact_int: Int(-2147483648..2147483647)
+                  field below_int: Int(-2147483649..0)
+                  field above_int: Int(0..2147483648)
+                  field exact_long: Int(-9223372036854775808..9223372036854775807)
+                  field above_long: Nat(0..9223372036854775808)
+                  field raw: Nat
+                  world ttl: Map(Topic, Nat(0..7))
+                  world fallback: Option(Nat(0..7))
+                  effect query(limit: Nat(0..7)): Int(-9223372036854775808..9223372036854775807)
+                  init()
+                  action idle()
+                end
+                """);
+        Files.writeString(proof, """
+                require "LAWS"
+                implement Ranges
+                  def init() : StepResult(Ranges)
+                    StepResult.accepted(Ranges.new(exact_int: 0, below_int: 0, above_int: 0, exact_long: 0, above_long: 0, raw: 0))
+                  end
+                  on idle() do
+                    self
+                  end
+                end
+                implement RangesWorld
+                  def init() : StepResult(RangesWorld)
+                    StepResult.accepted(RangesWorld.new(ttl: Map.new(t1: 0, t2: 7), fallback: Option.some(7)))
+                  end
+                  def query(self, limit: Nat(0..7)) : RangesWorld_query_Effect
+                    RangesWorld_query_Effect.new(world: self, result: 0)
+                  end
+                end
+                """);
+        Path adapter = ContractGenerator.generate(laws, proof, "Ranges", PACKAGE,
+                ContractGenerator.NumericMode.COMPACT, temp.resolve("generated"), temp);
+        Path cli = temp.resolve("cli");
+        ContractGenerator.main(new String[] { "--laws", laws.toString(), "--proof", proof.toString(),
+                "--machine", "Ranges", "--package", PACKAGE, "--output", cli.toString(),
+                "--resource-root", temp.toString(), "--numeric-mode", "compact" });
+        assertArrayEquals(Files.readAllBytes(adapter), Files.readAllBytes(
+                cli.resolve(PACKAGE.replace('.', '/')).resolve("RangesAdapter.java")));
+        Path use = temp.resolve("ReadRanges.java");
+        Files.writeString(use, """
+                import dev.saul4j.generated.RangesAdapter.*;
+                import java.math.BigInteger;
+                import java.util.Map;
+                import java.util.Optional;
+                public class ReadRanges {
+                    public Map<Topic, Integer> leases(World world) { return world.ttl(); }
+                    public long query(Effects effects) { return effects.query(7); }
+                    public static void verifyOptional() {
+                        Optional<Integer> present = OptionNat0To7.fromOptional(Optional.of(7)).toOptional();
+                        if (!present.equals(Optional.of(7))) throw new AssertionError(present);
+                        if (!OptionNat0To7.ofNullable(null).toOptional().isEmpty()) throw new AssertionError();
+                    }
+                    public State endpoints() {
+                        return State.builder().exactInt(Integer.MIN_VALUE)
+                                .belowInt(-2147483649L).aboveInt(2147483648L).exactLong(Long.MAX_VALUE)
+                                .aboveLong(new BigInteger("9223372036854775808")).raw(BigInteger.ZERO).build();
+                    }
+                }
+                """);
+        Path compiled = temp.resolve("compiled");
+        Compilation result = compile(adapter, use, compiled);
+        assertEquals(0, result.status, result.output);
+
+        try (URLClassLoader loader = new URLClassLoader(new URL[] {compiled.toUri().toURL()}, getClass().getClassLoader());
+             SaulReplayScope scope = new SaulReplayScope(field -> Map.of("t1", 8, "t2", 7), (name, args) -> {
+                 assertEquals("query", name);
+                 assertArrayEquals(new Object[] {BigInteger.valueOf(7)}, args);
+                 return BigInteger.valueOf(Long.MIN_VALUE);
+             })) {
+            loader.loadClass("ReadRanges").getMethod("verifyOptional").invoke(null);
+            Class<?> state = loader.loadClass(PACKAGE + ".RangesAdapter$State");
+            assertEquals(int.class, state.getMethod("exactInt").getReturnType());
+            for (String field : new String[] {"belowInt", "aboveInt", "exactLong"}) {
+                assertEquals(long.class, state.getMethod(field).getReturnType());
+            }
+            for (String field : new String[] {"aboveLong", "raw"}) {
+                assertEquals(BigInteger.class, state.getMethod(field).getReturnType());
+            }
+
+            Class<?> generated = loader.loadClass(PACKAGE + ".RangesAdapter");
+            Object context = generated.getMethod("context", SaulReplayScope.class).invoke(null, scope);
+            Object world = context.getClass().getMethod("world").invoke(context);
+            InvocationTargetException invalid = assertThrows(InvocationTargetException.class,
+                    () -> world.getClass().getMethod("ttl").invoke(world));
+            assertInstanceOf(IllegalArgumentException.class, invalid.getCause());
+            assertTrue(invalid.getCause().getMessage().contains("0..7"));
+            Object effects = context.getClass().getMethod("effects").invoke(context);
+            assertEquals(Long.MIN_VALUE, effects.getClass().getMethod("query", int.class).invoke(effects, 7));
+        }
     }
 
     @Test
