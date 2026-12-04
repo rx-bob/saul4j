@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 public final class ConformanceRunner {
     private final NativeBackend backend;
@@ -21,6 +22,21 @@ public final class ConformanceRunner {
 
     public void verify(String lawsName, byte[] laws, String proofName, byte[] proof,
                        String machine, long seed, int traces, int maxSteps) {
+        SaulConformanceException failure = findViolation(lawsName, laws, proofName, proof, machine, seed,
+                traces, maxSteps, null);
+        if (failure != null) throw failure;
+    }
+
+    public SaulViolation assertViolation(String lawsName, byte[] laws, String proofName, byte[] proof,
+                                        String machine, long seed, int traces, int maxSteps,
+                                        Predicate<SaulViolation.Identity> expected) {
+        return findViolation(lawsName, laws, proofName, proof, machine, seed,
+                traces, maxSteps, Objects.requireNonNull(expected)).getViolation();
+    }
+
+    private SaulConformanceException findViolation(String lawsName, byte[] laws, String proofName, byte[] proof,
+                                                    String machine, long seed, int traces, int maxSteps,
+                                                    Predicate<SaulViolation.Identity> expected) {
         long bundle = backend.bundleCompile(bytes(lawsName), laws, bytes(proofName), proof);
         if (bundle == 0) throw new SaulVerificationException("libsaul could not allocate a contract bundle");
         try {
@@ -34,13 +50,28 @@ public final class ConformanceRunner {
             if (batch.containsKey("error")) {
                 throw new SaulVerificationException("Trace generation failed: " + JsonCodec.writeString(batch));
             }
+            SaulConformanceException unexpected = null;
             for (Object value : array(batch.get("traces"))) {
                 Map<String, Object> trace = object(value);
                 Divergence failure = replay(bundle, machineName, trace);
-                if (failure != null) {
-                    throw shrink(bundle, machine, machineName, seed, trace, failure);
+                if (failure == null) continue;
+                SaulViolation.Identity identity = failure.identity(machine);
+                if (expected == null || expected.test(identity)) {
+                    return shrink(bundle, machineName, seed, trace, failure, identity);
                 }
+                if (unexpected == null || failure.getSuppressed().length != 0) {
+                    unexpected = conformanceException(machine, seed, trace, trace, failure, failure);
+                }
+                if (failure.getSuppressed().length != 0) break;
             }
+            if (expected != null) {
+                if (unexpected != null) {
+                    throw new AssertionError("Expected a matching Saul violation but observed "
+                            + unexpected.getViolation().getIdentity(), unexpected);
+                }
+                throw new AssertionError("Expected a matching Saul violation but every replay conformed");
+            }
+            return null;
         } catch (ReplayCleanupFailure cleanupFailure) {
             SaulVerificationException error = new SaulVerificationException("Saul replay cleanup failed");
             error.initCause(cleanupFailure.getCause());
@@ -50,8 +81,9 @@ public final class ConformanceRunner {
         }
     }
 
-    private SaulConformanceException shrink(long bundle, String machine, byte[] machineName, long seed,
-                                            Map<String, Object> trace, Divergence failure) {
+    private SaulConformanceException shrink(long bundle, byte[] machineName, long seed, Map<String, Object> trace,
+                                            Divergence original, SaulViolation.Identity identity) {
+        Divergence failure = original;
         Map<String, Object> best = trace;
         long shrinker = failure.getSuppressed().length == 0
                 ? backend.shrinkerStart(bundle, machineName, JsonCodec.write(trace)) : 0;
@@ -63,13 +95,12 @@ public final class ConformanceRunner {
                     Map<String, Object> proposalTrace = object(JsonCodec.parse(proposal));
                     if (proposalTrace.containsKey("error")) break;
                     Divergence candidate = replayCandidate(bundle, machineName, proposalTrace);
-                    backend.shrinkerReport(shrinker, candidate != null);
-                }
-                Map<String, Object> candidate = object(JsonCodec.parse(backend.shrinkerBest(shrinker)));
-                Divergence shrunk = candidate.containsKey("error") ? null : replayCandidate(bundle, machineName, candidate);
-                if (shrunk != null) {
-                    best = candidate;
-                    failure = shrunk;
+                    boolean reproduces = candidate != null && identity.equals(candidate.identity(identity.getMachine()));
+                    backend.shrinkerReport(shrinker, reproduces);
+                    if (reproduces) {
+                        best = proposalTrace;
+                        failure = candidate;
+                    }
                 }
             } catch (ReplayCleanupFailure cleanupFailure) {
                 failure.addSuppressed(cleanupFailure.getCause());
@@ -78,7 +109,15 @@ public final class ConformanceRunner {
                 backend.shrinkerFree(shrinker);
             }
         }
-        SaulViolation violation = new SaulViolation(seed, machine, failure.location, trace, best, failure.verdict);
+        return conformanceException(identity.getMachine(), seed, trace, best, original, failure);
+    }
+
+    private static SaulConformanceException conformanceException(String machine, long seed, Map<String, Object> trace,
+                                                                 Map<String, Object> best, Divergence original,
+                                                                 Divergence failure) {
+        SaulViolation.Evidence originalEvidence = original.evidence();
+        SaulViolation violation = new SaulViolation(seed, machine, trace, best, originalEvidence,
+                original == failure ? originalEvidence : failure.evidence(), List.of(failure.getSuppressed()));
         SaulConformanceException error = new SaulConformanceException(
                 "Java conformance diverged at " + failure.location
                 + "\nTrace: " + JsonCodec.writeString(best)
@@ -240,6 +279,14 @@ public final class ConformanceRunner {
             super(null, cause, true, false);
             this.location = location;
             this.verdict = verdict;
+        }
+
+        SaulViolation.Evidence evidence() {
+            return new SaulViolation.Evidence(location, verdict, getCause());
+        }
+
+        SaulViolation.Identity identity(String machine) {
+            return SaulViolation.Identity.fromVerdict(machine, verdict, getCause());
         }
     }
 }

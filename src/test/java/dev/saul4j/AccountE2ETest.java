@@ -10,6 +10,9 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.Map;
 import java.util.Collection;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
@@ -86,7 +89,12 @@ final class AccountE2ETest {
 
     @Test
     void shrinksFrozenAccountBugToTwoSteps() {
-        List<?> steps = failingSteps(conformanceFailure(FrozenBug.class).getViolation());
+        SaulViolation violation = conformanceFailure(FrozenBug.class).getViolation();
+        List<?> steps = failingSteps(violation);
+        assertEquals("withdraw", violation.getIdentity().getAction());
+        assertEquals("step 2 (withdraw)", violation.getLocation());
+        assertNotEquals(violation.getOriginalEvidence().getLocation(), violation.getLocation());
+        assertTrue(((List<?>) violation.getOriginalTrace().get("steps")).size() > steps.size());
         assertEquals(2, steps.size());
         assertTrue(steps.get(0).toString().contains("freeze"));
         assertTrue(steps.get(1).toString().contains("withdraw"));
@@ -243,6 +251,64 @@ final class AccountE2ETest {
     }
 
     @Test
+    void shrinksOnlyTheSelectedFieldFailure() {
+        MultipleBugs fixture = new MultipleBugs();
+        SaulViolation secondary = SaulVerifier.assertViolation(fixture,
+                identity -> identity.getFieldPath().equals(List.of("min_balance")));
+        assertEquals("Account", secondary.getIdentity().getMachine());
+        assertEquals("init", secondary.getIdentity().getAction());
+        assertEquals("field_mismatch", secondary.getIdentity().getKind());
+        assertEquals("integer", secondary.getIdentity().getExpectedCategory());
+        assertEquals("integer", secondary.getIdentity().getActualCategory());
+        assertEquals(1L, initArgs(secondary.getBestTrace()).get(1));
+        assertTrue(fixture.attempts.contains("crash"));
+        assertTrue(fixture.attempts.contains("balance"));
+
+        SaulViolation primary = SaulVerifier.assertViolation(new MultipleBugs(),
+                identity -> identity.getFieldPath().equals(List.of("balance")));
+        assertEquals("field_mismatch", primary.getKind());
+        assertEquals(List.of("balance"), primary.getFieldPath());
+        assertEquals(0L, initArgs(primary.getBestTrace()).get(1));
+        assertNotEquals(secondary.getIdentity(), primary.getIdentity());
+    }
+
+    @Test
+    void negativeAssertionFailsForSuccessOrOnlyADifferentViolation() {
+        AssertionError success = assertThrows(AssertionError.class, () -> SaulVerifier.assertViolation(
+                new AccountBinding(), identity -> identity.getFieldPath().equals(List.of("balance"))));
+        assertTrue(success.getMessage().contains("every replay conformed"));
+        AccountBinding fixture = new AccountBinding();
+        fixture.type = WrongBalance.class;
+        AssertionError different = assertThrows(AssertionError.class, () -> SaulVerifier.assertViolation(
+                fixture, identity -> identity.getFieldPath().equals(List.of("frozen"))));
+        SaulConformanceException observed = assertInstanceOf(SaulConformanceException.class, different.getCause());
+        assertEquals(List.of("balance"), observed.getViolation().getFieldPath());
+    }
+
+    @Test
+    void keepsTheFirstObservationOfTheSmallestWitness() {
+        OneShotBalanceBug fixture = new OneShotBalanceBug();
+        SaulViolation first = SaulVerifier.assertViolation(fixture,
+                identity -> identity.getFieldPath().equals(List.of("balance")));
+        assertNotEquals(first.getOriginalTrace(), first.getBestTrace());
+        List<?> bestArgs = initArgs(first.getBestTrace());
+        assertEquals(bestArgs.get(0), first.getExpected());
+        assertEquals(((Long) bestArgs.get(0)) + 1, first.getActual());
+        List<?> originalArgs = initArgs(first.getOriginalTrace());
+        SaulViolation.Evidence original = first.getOriginalEvidence();
+        assertEquals(originalArgs.get(0), original.getExpected());
+        assertEquals(((Long) originalArgs.get(0)) + 1, original.getActual());
+        assertNotEquals(original.getActual(), first.getActual());
+        assertThrows(UnsupportedOperationException.class, original.getVerdict()::clear);
+        assertTrue(fixture.seen.contains(bestArgs));
+        assertEquals(bestArgs.get(0), fixture.subject((Long) bestArgs.get(0), (Long) bestArgs.get(1)).getBalance());
+    }
+
+    private static List<?> initArgs(Map<String, Object> trace) {
+        return (List<?>) trace.get("init_args");
+    }
+
+    @Test
     void closesFreshReplayResourcesAcrossConcurrentRuns() throws Exception {
         ScopedFixture fixture = new ScopedFixture(null, false);
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
@@ -301,6 +367,19 @@ final class AccountE2ETest {
         assertEquals("cleanup failed", error.getSuppressed()[0].getMessage());
         assertInstanceOf(AssertionError.class, error.getSuppressed()[0]);
         assertEquals(2, fixture.events.size());
+        fixture.assertClosedInReverseOrder();
+    }
+
+    @Test
+    void keepsAWitnessObservedBeforeLaterCleanupFailure() {
+        ScopedFixture fixture = new ScopedFixture("init", count -> count == 3);
+        SaulViolation violation = SaulVerifier.assertViolation(fixture,
+                identity -> identity.getKind().equals("host_crash"));
+        assertNotEquals(violation.getOriginalTrace(), violation.getBestTrace());
+        assertEquals(0L, initArgs(violation.getBestTrace()).get(0));
+        assertEquals("initialization failed", violation.getOriginalEvidence().getCause().orElseThrow().getMessage());
+        assertEquals("cleanup failed", violation.getCleanupFailures().get(0).getMessage());
+        assertEquals(3, fixture.events.size());
         fixture.assertClosedInReverseOrder();
     }
 
@@ -374,6 +453,46 @@ final class AccountE2ETest {
         }
 
         public void freeze() { frozen = true; }
+    }
+
+    @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 10, maxSteps = 3, seed = 42,
+            rejections = @SaulContract.Rejection(exception = BelowMinimum.class, reason = "below_minimum"))
+    static final class MultipleBugs {
+        final Set<String> attempts = new HashSet<>();
+
+        @SaulSubject
+        AccountService subject(long initial, long min) {
+            if (initial == min && min > 0) {
+                attempts.add("crash");
+                throw new UnsupportedOperationException("cannot open account at minimum");
+            }
+            return new AccountService(initial, min) {
+                @Override public long getBalance() {
+                    if (min == 0) {
+                        attempts.add("balance");
+                        return super.getBalance() + 1;
+                    }
+                    return super.getBalance();
+                }
+
+                @Override public long getMinBalance() {
+                    return min > 0 ? super.getMinBalance() + 1 : super.getMinBalance();
+                }
+            };
+        }
+    }
+
+    @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 10, maxSteps = 0, seed = 42,
+            rejections = @SaulContract.Rejection(exception = BelowMinimum.class, reason = "below_minimum"))
+    static final class OneShotBalanceBug {
+        final Set<List<Long>> seen = new HashSet<>();
+
+        @SaulSubject
+        AccountService subject(long initial, long min) {
+            AccountService account = new AccountService(initial, min);
+            if (seen.add(List.of(initial, min))) account.balance++;
+            return account;
+        }
     }
 
     @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 4, maxSteps = 20, seed = 42,
@@ -551,7 +670,7 @@ final class AccountE2ETest {
         BoundaryBug(long initial, long min) { super(initial, min); }
 
         @Override public void withdraw(long amount) {
-            if (balance - minBalance == amount) throw new IllegalArgumentException("exact withdrawal denied");
+            if (!frozen && balance - minBalance == amount) throw new IllegalArgumentException("exact withdrawal denied");
             super.withdraw(amount);
         }
     }
