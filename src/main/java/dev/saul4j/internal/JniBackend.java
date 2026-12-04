@@ -1,0 +1,19 @@
+package dev.saul4j.internal;
+
+public final class JniBackend implements NativeBackend {
+    public JniBackend() {
+        NativeLibraries.loadJni();
+    }
+
+    @Override public native long bundleCompile(byte[] lawsName, byte[] lawsSource, byte[] proofName, byte[] proofSource);
+    @Override public native byte[] bundleVerify(long bundle);
+    @Override public native byte[] machineInit(long bundle, byte[] machine, byte[] args);
+    @Override public native byte[] machineStep(long bundle, byte[] machine, byte[] state, byte[] action);
+    @Override public native byte[] machineGenerateTraces(long bundle, byte[] machine, long seed, int count, int maxSteps);
+    @Override public native long shrinkerStart(long bundle, byte[] machine, byte[] failingTrace);
+    @Override public native byte[] shrinkerNext(long shrinker);
+    @Override public native void shrinkerReport(long shrinker, boolean stillFailing);
+    @Override public native byte[] shrinkerBest(long shrinker);
+    @Override public native void shrinkerFree(long shrinker);
+    @Override public native void bundleFree(long bundle);
+}

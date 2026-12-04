@@ -1,0 +1,152 @@
+package dev.saul4j.internal;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+
+final class PanamaBackend implements NativeBackend {
+    private static final ValueLayout SIZE_T = Linker.nativeLinker().canonicalLayouts()
+            .get("size_t") instanceof ValueLayout size ? size : ValueLayout.JAVA_LONG;
+    private static final MemoryLayout BYTES = MemoryLayout.structLayout(ValueLayout.ADDRESS, SIZE_T);
+    private static final long LENGTH_OFFSET = ValueLayout.ADDRESS.byteSize();
+
+    private static final class Functions {
+        static final Linker LINKER = Linker.nativeLinker();
+        static final SymbolLookup LIBRARY = SymbolLookup.libraryLookup(NativeLibraries.resolve("saul"), Arena.global());
+        static final MethodHandle COMPILE = bind("bundle_compile", FunctionDescriptor.of(
+                ValueLayout.ADDRESS, BYTES, BYTES, BYTES, BYTES));
+        static final MethodHandle VERIFY = result("bundle_verify", ValueLayout.ADDRESS);
+        static final MethodHandle INIT = result("machine_init", ValueLayout.ADDRESS, BYTES, BYTES);
+        static final MethodHandle STEP = result("machine_step", ValueLayout.ADDRESS, BYTES, BYTES, BYTES);
+        static final MethodHandle TRACES = result("machine_generate_traces",
+                ValueLayout.ADDRESS, BYTES, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
+        static final MethodHandle START = bind("shrinker_start", FunctionDescriptor.of(ValueLayout.ADDRESS,
+                ValueLayout.ADDRESS, BYTES, BYTES));
+        static final MethodHandle NEXT = result("shrinker_next", ValueLayout.ADDRESS);
+        static final MethodHandle REPORT = bind("shrinker_report",
+                FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_BOOLEAN));
+        static final MethodHandle BEST = result("shrinker_best", ValueLayout.ADDRESS);
+        static final MethodHandle FREE_SHRINKER = bind("shrinker_free", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+        static final MethodHandle FREE_BYTES = bind("bytes_free", FunctionDescriptor.ofVoid(BYTES));
+        static final MethodHandle FREE_BUNDLE = bind("bundle_free", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+
+        static MethodHandle result(String name, MemoryLayout... arguments) {
+            return bind(name, FunctionDescriptor.of(BYTES, arguments));
+        }
+
+        static MethodHandle bind(String name, FunctionDescriptor signature) {
+            return LINKER.downcallHandle(LIBRARY.find("saul_" + name).orElseThrow(), signature);
+        }
+    }
+
+    private static Object invoke(MethodHandle method, Object... args) {
+        try {
+            return method.invokeWithArguments(args);
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Throwable failure) {
+            throw new IllegalStateException("libsaul downcall failed", failure);
+        }
+    }
+
+    private static MemorySegment bytes(Arena arena, byte[] input) {
+        MemorySegment slice = arena.allocate(BYTES);
+        if (input != null) {
+            MemorySegment data = arena.allocate(Math.max(1, input.length));
+            data.copyFrom(MemorySegment.ofArray(input));
+            slice.set(ValueLayout.ADDRESS, 0, data);
+            if (SIZE_T instanceof ValueLayout.OfLong large) {
+                slice.set(large, LENGTH_OFFSET, input.length);
+            } else {
+                slice.set((ValueLayout.OfInt) SIZE_T, LENGTH_OFFSET, input.length);
+            }
+        }
+        return slice;
+    }
+
+    private static byte[] copy(MemorySegment output) {
+        try {
+            long length = SIZE_T instanceof ValueLayout.OfLong large
+                    ? output.get(large, LENGTH_OFFSET)
+                    : Integer.toUnsignedLong(output.get((ValueLayout.OfInt) SIZE_T, LENGTH_OFFSET));
+            if (length == 0) return new byte[0];
+            if (length < 0 || length > Integer.MAX_VALUE) {
+                throw new OutOfMemoryError("libsaul output exceeds Java array size");
+            }
+            return output.get(ValueLayout.ADDRESS, 0).reinterpret(length).toArray(ValueLayout.JAVA_BYTE);
+        } finally {
+            invoke(Functions.FREE_BYTES, output);
+        }
+    }
+
+    @Override public long bundleCompile(byte[] lawsName, byte[] lawsSource, byte[] proofName, byte[] proofSource) {
+        try (Arena arena = Arena.ofConfined()) {
+            return ((MemorySegment) invoke(Functions.COMPILE, bytes(arena, lawsName), bytes(arena, lawsSource),
+                    bytes(arena, proofName), bytes(arena, proofSource))).address();
+        }
+    }
+
+    @Override public byte[] bundleVerify(long bundle) {
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(Functions.VERIFY, arena, MemorySegment.ofAddress(bundle)));
+        }
+    }
+
+    @Override public byte[] machineInit(long bundle, byte[] machine, byte[] args) {
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(Functions.INIT, arena, MemorySegment.ofAddress(bundle),
+                    bytes(arena, machine), bytes(arena, args)));
+        }
+    }
+
+    @Override public byte[] machineStep(long bundle, byte[] machine, byte[] state, byte[] action) {
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(Functions.STEP, arena, MemorySegment.ofAddress(bundle),
+                    bytes(arena, machine), bytes(arena, state), bytes(arena, action)));
+        }
+    }
+
+    @Override public byte[] machineGenerateTraces(long bundle, byte[] machine, long seed, int count, int maxSteps) {
+        if (count < 0 || maxSteps < 0) throw new IllegalArgumentException("negative trace count or length");
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(Functions.TRACES, arena, MemorySegment.ofAddress(bundle),
+                    bytes(arena, machine), seed, count, maxSteps));
+        }
+    }
+
+    @Override public long shrinkerStart(long bundle, byte[] machine, byte[] failingTrace) {
+        try (Arena arena = Arena.ofConfined()) {
+            return ((MemorySegment) invoke(Functions.START, MemorySegment.ofAddress(bundle),
+                    bytes(arena, machine), bytes(arena, failingTrace))).address();
+        }
+    }
+
+    @Override public byte[] shrinkerNext(long shrinker) {
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(Functions.NEXT, arena, MemorySegment.ofAddress(shrinker)));
+        }
+    }
+
+    @Override public void shrinkerReport(long shrinker, boolean stillFailing) {
+        invoke(Functions.REPORT, MemorySegment.ofAddress(shrinker), stillFailing);
+    }
+
+    @Override public byte[] shrinkerBest(long shrinker) {
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(Functions.BEST, arena, MemorySegment.ofAddress(shrinker)));
+        }
+    }
+
+    @Override public void shrinkerFree(long shrinker) {
+        invoke(Functions.FREE_SHRINKER, MemorySegment.ofAddress(shrinker));
+    }
+
+    @Override public void bundleFree(long bundle) {
+        invoke(Functions.FREE_BUNDLE, MemorySegment.ofAddress(bundle));
+    }
+}

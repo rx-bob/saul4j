@@ -1,0 +1,30 @@
+machine Account
+  field balance: Nat
+  field min_balance: Nat
+  field frozen: Bool
+
+  init(initial: Nat, min: Nat)
+
+  action deposit(amount: Nat)
+  action withdraw(amount: Nat)
+  action freeze()
+
+  def solvent?(self) : Bool
+    self.balance >= self.min_balance
+  end
+
+  invariant :always_solvent do |acc: Account|
+    acc.solvent?
+  end
+
+  law :frozen_blocks_withdraw do |acc: Account, amt: Nat|
+    implies acc.frozen, acc.withdraw(amt).rejected?
+  end
+
+  law :withdraw_conserves_value do |acc: Account, amt: Nat|
+    case acc.withdraw(amt)
+    when StepResult.accepted(next) then next.balance + amt == acc.balance
+    when StepResult.rejected(_)    then true
+    end
+  end
+end

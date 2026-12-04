@@ -1,0 +1,52 @@
+require "LAWS"
+
+implement Account
+  def init(initial: Nat, min: Nat) : StepResult(Account)
+    guard initial >= min, :below_minimum
+    StepResult.accepted(Account.new(balance: initial, min_balance: min, frozen: false))
+  end
+
+  on deposit(amount: Nat) do
+    guard not self.frozen, :account_frozen
+    guard amount > 0, :zero_deposit
+    self.with(balance: self.balance + amount)
+  end
+
+  on withdraw(amount: Nat) do
+    guard not self.frozen, :account_frozen
+    guard self.balance >= self.min_balance + amount, :insufficient_funds
+    self.with(balance: self.balance - amount)
+  end
+
+  on freeze() do
+    self.with(frozen: true)
+  end
+end
+
+proof :always_solvent do
+  init do |initial, min|
+    qed # guard `initial >= min` + simp discharges Base case
+  end
+
+  step do |acc, act, ih|
+    case act
+    when AccountAction.deposit(amt)
+      rewrite Nat.le_add_right(acc.min_balance, acc.balance, amt)
+      qed
+    when AccountAction.withdraw(amt)
+      rewrite Nat.sub_ge_from_add(acc.balance, acc.min_balance, amt)
+      qed
+    when AccountAction.freeze
+      qed
+    end
+  end
+end
+
+proof :frozen_blocks_withdraw do |acc, amt|
+  qed # `guard not self.frozen` reduces directly when `acc.frozen == true`
+end
+
+proof :withdraw_conserves_value do |acc, amt|
+  rewrite Nat.sub_add_cancel(acc.balance, amt)
+  qed
+end

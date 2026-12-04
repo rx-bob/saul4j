@@ -1,0 +1,90 @@
+plugins {
+    java
+}
+
+group = "dev.saul4j"
+version = "0.1.0"
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    compileOnly("org.junit.jupiter:junit-jupiter-api:5.13.4")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.13.4")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.13.4")
+}
+
+val java22 = sourceSets.create("java22") {
+    compileClasspath += sourceSets.main.get().output
+}
+tasks.named<JavaCompile>("compileJava") {
+    options.release.set(11)
+}
+tasks.named<JavaCompile>(java22.compileJavaTaskName) {
+    options.release.set(22)
+}
+tasks.named<JavaCompile>("compileTestJava") {
+    options.release.set(21)
+}
+
+val libsaul = file(providers.gradleProperty("libsaulDir").getOrElse("../libsaul"))
+val nativeDir = layout.buildDirectory.dir("native")
+val nativeJniName = System.mapLibraryName("saul4j_jni")
+val nativeSaulName = System.mapLibraryName("saul")
+val jdkHome = file(System.getProperty("java.home"))
+val platform = if (System.getProperty("os.name").startsWith("Mac")) "darwin" else "linux"
+val buildZig by tasks.registering(Exec::class) {
+    workingDir(libsaul)
+    commandLine("zig", "build", "-Doptimize=ReleaseFast")
+}
+val buildNative by tasks.registering(Exec::class) {
+    dependsOn(buildZig)
+    val jniSource = file("native/saul4j_jni.c")
+    inputs.files(jniSource, libsaul.resolve("zig-out/lib/libsaul.a"),
+        libsaul.resolve("zig-out/lib/$nativeSaulName"), libsaul.resolve("zig-out/include/libsaul.h"))
+    outputs.files(nativeDir.map { it.file(nativeJniName) }, nativeDir.map { it.file(nativeSaulName) })
+    val target = nativeDir.get().asFile
+    commandLine("zig", "cc", "-shared", "-O2",
+        "-I${jdkHome.resolve("include")}", "-I${jdkHome.resolve("include/$platform")}",
+        "-I${libsaul.resolve("zig-out/include")}", jniSource, libsaul.resolve("zig-out/lib/libsaul.a"),
+        "-o", target.resolve(nativeJniName))
+    doFirst { target.mkdirs() }
+    doLast { libsaul.resolve("zig-out/lib/$nativeSaulName").copyTo(target.resolve(nativeSaulName), overwrite = true) }
+}
+
+tasks.jar {
+    dependsOn(buildNative)
+    into("META-INF/versions/22") { from(java22.output) }
+    into("native") { from(nativeDir) }
+    manifest.attributes["Multi-Release"] = "true"
+}
+
+fun Test.withPackagedNativeLibrary() {
+    dependsOn(tasks.jar)
+    useJUnitPlatform()
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = files(tasks.jar) + (sourceSets.test.get().runtimeClasspath - sourceSets.main.get().output)
+}
+
+tasks.test {
+    withPackagedNativeLibrary()
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+val jdk21Home = providers.gradleProperty("jdk21Home")
+    .orElse(providers.environmentVariable("JDK21_HOME"))
+    .orElse(file("${System.getProperty("user.home")}/Library/Java/JavaVirtualMachines/temurin-21.0.12.1/Contents/Home").path)
+val testJdk21 by tasks.registering(Test::class) {
+    withPackagedNativeLibrary()
+    val installed = file(jdk21Home.get()).resolve("bin/java")
+    if (installed.isFile) {
+        executable = installed.path
+    } else {
+        javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
+    }
+    shouldRunAfter(tasks.test)
+}
+tasks.check {
+    dependsOn(testJdk21)
+}

@@ -1,0 +1,144 @@
+#include <jni.h>
+#include <limits.h>
+#include "libsaul.h"
+
+#define JNI_METHOD(name) Java_dev_saul4j_internal_JniBackend_##name
+
+typedef struct {
+    jbyteArray array;
+    SaulBytes bytes;
+} Input;
+
+static bool read_inputs(JNIEnv *env, Input *inputs, size_t count) {
+    static const uint8_t empty = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (inputs[i].array == NULL) continue;
+        inputs[i].bytes.len = (size_t)(*env)->GetArrayLength(env, inputs[i].array);
+        if (inputs[i].bytes.len == 0) {
+            inputs[i].bytes.ptr = &empty;
+            continue;
+        }
+        inputs[i].bytes.ptr = (const uint8_t *)(*env)->GetByteArrayElements(env, inputs[i].array, NULL);
+        if (inputs[i].bytes.ptr == NULL) return false;
+    }
+    return true;
+}
+
+static void release_inputs(JNIEnv *env, Input *inputs, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        if (inputs[i].bytes.ptr != NULL && inputs[i].bytes.len != 0) {
+            (*env)->ReleaseByteArrayElements(env, inputs[i].array, (jbyte *)inputs[i].bytes.ptr, JNI_ABORT);
+        }
+    }
+}
+
+static jbyteArray copy_output(JNIEnv *env, SaulBytes bytes) {
+    jbyteArray output = NULL;
+    if (bytes.len <= INT_MAX) {
+        output = (*env)->NewByteArray(env, (jsize)bytes.len);
+        if (output != NULL && bytes.len != 0) {
+            (*env)->SetByteArrayRegion(env, output, 0, (jsize)bytes.len, (const jbyte *)bytes.ptr);
+        }
+    } else {
+        jclass exception = (*env)->FindClass(env, "java/lang/OutOfMemoryError");
+        if (exception != NULL) (*env)->ThrowNew(env, exception, "libsaul output exceeds Java array size");
+    }
+    saul_bytes_free(bytes);
+    return output;
+}
+
+JNIEXPORT jlong JNICALL JNI_METHOD(bundleCompile)(JNIEnv *env, jobject self,
+    jbyteArray laws_name, jbyteArray laws_source, jbyteArray proof_name, jbyteArray proof_source) {
+    (void)self;
+    Input inputs[] = { {.array = laws_name}, {.array = laws_source}, {.array = proof_name}, {.array = proof_source} };
+    SaulBundle *bundle = NULL;
+    if (read_inputs(env, inputs, 4)) {
+        bundle = saul_bundle_compile(inputs[0].bytes, inputs[1].bytes, inputs[2].bytes, inputs[3].bytes);
+    }
+    release_inputs(env, inputs, 4);
+    return (jlong)(intptr_t)bundle;
+}
+
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(bundleVerify)(JNIEnv *env, jobject self, jlong bundle) {
+    (void)self;
+    return copy_output(env, saul_bundle_verify((SaulBundle *)(intptr_t)bundle));
+}
+
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(machineInit)(JNIEnv *env, jobject self,
+    jlong bundle, jbyteArray machine, jbyteArray args) {
+    (void)self;
+    Input inputs[] = { {.array = machine}, {.array = args} };
+    bool read = read_inputs(env, inputs, 2);
+    SaulBytes output = {0};
+    if (read) output = saul_machine_init((SaulBundle *)(intptr_t)bundle, inputs[0].bytes, inputs[1].bytes);
+    release_inputs(env, inputs, 2);
+    return read ? copy_output(env, output) : NULL;
+}
+
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(machineStep)(JNIEnv *env, jobject self,
+    jlong bundle, jbyteArray machine, jbyteArray state, jbyteArray action) {
+    (void)self;
+    Input inputs[] = { {.array = machine}, {.array = state}, {.array = action} };
+    bool read = read_inputs(env, inputs, 3);
+    SaulBytes output = {0};
+    if (read) output = saul_machine_step((SaulBundle *)(intptr_t)bundle, inputs[0].bytes, inputs[1].bytes, inputs[2].bytes);
+    release_inputs(env, inputs, 3);
+    return read ? copy_output(env, output) : NULL;
+}
+
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(machineGenerateTraces)(JNIEnv *env, jobject self,
+    jlong bundle, jbyteArray machine, jlong seed, jint count, jint max_steps) {
+    (void)self;
+    if (count < 0 || max_steps < 0) {
+        jclass exception = (*env)->FindClass(env, "java/lang/IllegalArgumentException");
+        if (exception != NULL) (*env)->ThrowNew(env, exception, "negative trace count or length");
+        return NULL;
+    }
+    Input input = {.array = machine};
+    bool read = read_inputs(env, &input, 1);
+    SaulBytes output = {0};
+    if (read) output = saul_machine_generate_traces((SaulBundle *)(intptr_t)bundle, input.bytes,
+        (uint64_t)seed, (uint32_t)count, (uint32_t)max_steps);
+    release_inputs(env, &input, 1);
+    return read ? copy_output(env, output) : NULL;
+}
+
+JNIEXPORT jlong JNICALL JNI_METHOD(shrinkerStart)(JNIEnv *env, jobject self,
+    jlong bundle, jbyteArray machine, jbyteArray trace) {
+    (void)self;
+    Input inputs[] = { {.array = machine}, {.array = trace} };
+    SaulShrinker *shrinker = NULL;
+    if (read_inputs(env, inputs, 2)) {
+        shrinker = saul_shrinker_start((SaulBundle *)(intptr_t)bundle, inputs[0].bytes, inputs[1].bytes);
+    }
+    release_inputs(env, inputs, 2);
+    return (jlong)(intptr_t)shrinker;
+}
+
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(shrinkerNext)(JNIEnv *env, jobject self, jlong shrinker) {
+    (void)self;
+    return copy_output(env, saul_shrinker_next((SaulShrinker *)(intptr_t)shrinker));
+}
+
+JNIEXPORT void JNICALL JNI_METHOD(shrinkerReport)(JNIEnv *env, jobject self, jlong shrinker, jboolean failing) {
+    (void)env;
+    (void)self;
+    saul_shrinker_report((SaulShrinker *)(intptr_t)shrinker, failing == JNI_TRUE);
+}
+
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(shrinkerBest)(JNIEnv *env, jobject self, jlong shrinker) {
+    (void)self;
+    return copy_output(env, saul_shrinker_best((SaulShrinker *)(intptr_t)shrinker));
+}
+
+JNIEXPORT void JNICALL JNI_METHOD(shrinkerFree)(JNIEnv *env, jobject self, jlong shrinker) {
+    (void)env;
+    (void)self;
+    saul_shrinker_free((SaulShrinker *)(intptr_t)shrinker);
+}
+
+JNIEXPORT void JNICALL JNI_METHOD(bundleFree)(JNIEnv *env, jobject self, jlong bundle) {
+    (void)env;
+    (void)self;
+    saul_bundle_free((SaulBundle *)(intptr_t)bundle);
+}
