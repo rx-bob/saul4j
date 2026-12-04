@@ -1,0 +1,22 @@
+package dev.saul4j;
+
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+
+/** Declares a .saul contract and domain exceptions that represent rejection. */
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.TYPE)
+public @interface SaulContract {
+    String laws() default "";
+    String proof() default "";
+    String machine() default "";
+    long seed() default 42L;
+    int traces() default 100;
+    int maxSteps() default 25;
+    Class<? extends Throwable>[] rejectedExceptions() default {
+        IllegalArgumentException.class,
+        IllegalStateException.class
+    };
+}
