@@ -7,6 +7,7 @@ public interface NativeBackend {
     byte[] machineDescribe(long bundle, byte[] machine);
     byte[] machineInit(long bundle, byte[] machine, byte[] args);
     byte[] machineStep(long bundle, byte[] machine, byte[] state, byte[] action);
+    byte[] machineValidateTrace(long bundle, byte[] machine, byte[] trace);
     byte[] machineGenerateTraces(long bundle, byte[] machine, long seed, int count, int maxSteps);
     long replayStart(long bundle, byte[] machine);
     long coverageStart(long bundle, byte[] machine);

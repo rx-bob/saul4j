@@ -78,7 +78,10 @@ public final class SaulVerifier {
         return new Run(fixture, instance).withWitness(saved).assertViolation(expected);
     }
 
-    /** Creates independent settings for one fixture. */
+    /**
+     * Starts with the generated contract defaults and the fixture annotation. Settings on the returned
+     * run override the annotation. Each call creates an independent configuration for the same fixture.
+     */
     public static Run forMachine(Object fixture) {
         Objects.requireNonNull(fixture, "fixture");
         return new Run(fixture.getClass(), fixture);
@@ -104,11 +107,15 @@ public final class SaulVerifier {
         }
 
         public Run seed(long value) { seed = value; return this; }
+        /** Zero disables seeded traces. */
         public Run traces(int value) { traces = budget("traces", value); return this; }
         public Run maxSteps(int value) { maxSteps = budget("maxSteps", value); return this; }
         /** Replaces annotated requirements. Call with no names to clear them. */
         public Run requiredCoverage(String... names) { required = List.of(names); return this; }
         public Run withWitness(SaulWitnessOptions options) { witnesses = options; return this; }
+
+        /** Restricts this run to matching entries from the selected witness file. */
+        public Run replayOnly(Path path) { witnesses = SaulWitnessOptions.replayOnly(path); return this; }
 
         public void verify() { verifyWithCoverage(); }
 
@@ -121,7 +128,7 @@ public final class SaulVerifier {
         public SaulViolation assertViolation(Predicate<SaulViolation.Identity> expected) {
             Binding binding = bind(fixture, instance);
             return binding.runner.assertViolation(binding.lawsName, binding.laws, binding.proofName, binding.proof,
-                    binding.machine, seed, traces, maxSteps, Objects.requireNonNull(expected), witnesses);
+                    binding.machine, seed, traces, maxSteps, Objects.requireNonNull(expected), required, witnesses);
         }
 
         private static int budget(String name, int value) {

@@ -86,6 +86,17 @@ JNIEXPORT jbyteArray JNICALL JNI_METHOD(machineInit)(JNIEnv *env, jobject self,
     return read ? copy_output(env, output) : NULL;
 }
 
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(machineValidateTrace)(JNIEnv *env, jobject self,
+    jlong bundle, jbyteArray machine, jbyteArray trace) {
+    (void)self;
+    Input inputs[] = { {.array = machine}, {.array = trace} };
+    bool read = read_inputs(env, inputs, 2);
+    SaulBytes output = {0};
+    if (read) output = saul_machine_validate_trace((SaulBundle *)(intptr_t)bundle, inputs[0].bytes, inputs[1].bytes);
+    release_inputs(env, inputs, 2);
+    return read ? copy_output(env, output) : NULL;
+}
+
 JNIEXPORT jbyteArray JNICALL JNI_METHOD(machineStep)(JNIEnv *env, jobject self,
     jlong bundle, jbyteArray machine, jbyteArray state, jbyteArray action) {
     (void)self;

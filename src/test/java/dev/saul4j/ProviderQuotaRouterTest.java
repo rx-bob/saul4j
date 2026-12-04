@@ -7,6 +7,13 @@ import dev.saul4j.generated.ProviderQuotaRouterAdapter.ResultNatSymbol;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter.Selectors.Actions;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter.Selectors.Fields;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter.Topic;
+import dev.saul4j.internal.ConformanceRunner;
+import dev.saul4j.internal.JsonCodec;
+import dev.saul4j.internal.NativeBackend;
+import dev.saul4j.internal.NativeLoader;
+import dev.saul4j.internal.TypedMachineBinding;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,7 +34,7 @@ final class ProviderQuotaRouterTest {
     static final String MACHINE = "ProviderQuotaRouter";
     static final String LAWS = "contracts/ProviderQuotaRouter.laws.saul";
     static final String PROOF = "contracts/ProviderQuotaRouter.proof.saul";
-    static final String EXPIRY = "reroutes_after_expiry";
+    static final String EXPIRY = ProviderQuotaRouterAdapter.Laws.REROUTES_AFTER_EXPIRY;
 
     @Test
     void canonicalRouterConformsAndCatchesBothCleanupMutations(@TempDir Path temp) throws Exception {
@@ -105,7 +112,7 @@ final class ProviderQuotaRouterTest {
 
         Fixture stale = new Fixture(Variant.STALE_CACHE);
         var routedAccount = Fields.primary().at(Topic.T1).asSome().value();
-        SaulViolation expiry = expiryRun(stale).withWitness(new SaulWitnessOptions(witness, 0, 0, 0)).assertViolation(failure ->
+        SaulViolation expiry = expiryRun(stale).replayOnly(witness).assertViolation(failure ->
                 Actions.onRoute().test(failure)
                         && routedAccount.asSecond().expects(failure) && routedAccount.asFirst().observes(failure));
         assertTrue(steps(expiry.getBestTrace()).size() <= steps(expiry.getOriginalTrace()).size());
@@ -125,7 +132,9 @@ final class ProviderQuotaRouterTest {
         Path sameTopic = temp.resolve("same-topic.json");
         save(sameTopic, contractId, steps);
         Fixture router = new Fixture(Variant.CORRECT);
-        expiryRun(router).withWitness(new SaulWitnessOptions(sameTopic, 0, 0, 0)).verifyWithCoverage();
+        byte[] saved = Files.readAllBytes(sameTopic);
+        expiryRun(router).replayOnly(sameTopic).verify();
+        assertArrayEquals(saved, Files.readAllBytes(sameTopic));
         assertEquals(2, router.queries.size());
         QueryEvent daySix = router.queries.get(0);
         assertEquals(Account.FIRST, daySix.account());
@@ -142,8 +151,85 @@ final class ProviderQuotaRouterTest {
         steps.set(steps.size() - 1, action("route", variant(Topic.T3)));
         save(distinct, contractId, steps);
         SaulCoverageException unhit = assertThrows(SaulCoverageException.class,
-                () -> expiryRun(new Fixture(Variant.CORRECT)).withWitness(new SaulWitnessOptions(distinct, 0, 0, 0)).verifyWithCoverage());
+                () -> expiryRun(new Fixture(Variant.CORRECT)).replayOnly(distinct).verifyWithCoverage());
         assertEquals(SaulCoverageReport.Status.UNHIT, unhit.getReport().statusOf(EXPIRY).getStatus());
+    }
+
+    @Test
+    void unusableWitnessesNeverConstructTheSubject(@TempDir Path temp) throws Exception {
+        Fixture fixture = new Fixture(Variant.CORRECT);
+        String contractId = directRun(fixture).verifyWithCoverage().getContractId();
+        Path file = temp.resolve("saved.json");
+        SaulVerifier.Run run = SaulVerifier.forMachine(fixture).requiredCoverage(EXPIRY).replayOnly(file);
+        assertTrue(assertThrows(SaulVerificationException.class, run::verify).getMessage().contains("Missing"));
+        Files.writeString(file, "{");
+        assertTrue(assertThrows(SaulVerificationException.class, run::verify).getMessage().contains("Cannot read"));
+        save(file, "another-contract", List.of());
+        assertTrue(assertThrows(SaulVerificationException.class, run::verify).getMessage().contains("Stale"));
+        Files.write(file, dev.saul4j.internal.JsonCodec.write(Map.of("version", 1, "machine", MACHINE,
+                "contract_id", contractId, "entries", List.of())));
+        assertTrue(assertThrows(SaulVerificationException.class, run::verify).getMessage().contains("Empty"));
+        save(file, contractId, List.of());
+        assertTrue(assertThrows(SaulVerificationException.class, () -> run.requiredCoverage("other").verify())
+                .getMessage().contains("No applicable"));
+        Map<String, Object> valid = Map.of("target", EXPIRY, "init_args", List.of(),
+                "steps", List.of(action("route", variant(Topic.T1))));
+        Map<String, Object> invalid = Map.of("target", EXPIRY, "init_args", List.of(),
+                "steps", List.of(environment("advance_day"), action("validate_capacity", -1L)));
+        Files.write(file, JsonCodec.write(Map.of("version", 1, "machine", MACHINE,
+                "contract_id", contractId, "entries", List.of(valid, invalid))));
+        SaulVerificationException typed = assertThrows(SaulVerificationException.class,
+                () -> run.requiredCoverage(EXPIRY).verify());
+        assertTrue(typed.getMessage().contains("validate witness"), typed.getMessage());
+        assertTrue(typed.getMessage().contains("\"step\":2"), typed.getMessage());
+
+        save(file, contractId, List.of(environment("route", variant(Topic.T1))));
+        assertTrue(assertThrows(SaulVerificationException.class, run::verify).getMessage().contains("\"step\":1"));
+        assertTrue(fixture.primaries.isEmpty());
+    }
+
+    @Test
+    void replayOnlySkipsGenerationAndRetainsExactOriginalInputs(@TempDir Path temp) throws Exception {
+        String contractId = directRun(new Fixture(Variant.CORRECT)).verifyWithCoverage().getContractId();
+        List<Map<String, Object>> saved = expiryPrefix();
+        saved.add(environment("advance_day"));
+        saved.add(action("route", variant(Topic.T1)));
+        Path witness = temp.resolve("saved.json");
+        save(witness, contractId, saved);
+
+        NativeBackend nativeBackend = NativeLoader.load();
+        NativeBackend replayBackend = (NativeBackend) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[] {NativeBackend.class}, (proxy, method, args) -> {
+                    assertFalse(List.of("machineGenerateTraces", "replayNextAction", "coverageSearch")
+                            .contains(method.getName()), method.getName());
+                    try {
+                        return method.invoke(nativeBackend, args);
+                    } catch (InvocationTargetException failure) {
+                        throw failure.getCause();
+                    }
+                });
+        byte[] laws = source(LAWS);
+        byte[] proof = source(PROOF);
+        SaulWitnessOptions options = SaulWitnessOptions.replayOnly(witness);
+        Fixture correct = new Fixture(Variant.CORRECT);
+        ConformanceRunner positive = new ConformanceRunner(replayBackend, new TypedMachineBinding(correct));
+        assertTrue(positive.verifyWithCoverage(LAWS, laws, PROOF, proof,
+                MACHINE, 42, 100, 25, List.of(EXPIRY), options).requirementsMet());
+        correct.assertAllStoresClosed();
+
+        Fixture stale = new Fixture(Variant.STALE_CACHE);
+        ConformanceRunner runner = new ConformanceRunner(replayBackend, new TypedMachineBinding(stale));
+        SaulViolation violation = runner.assertViolation(LAWS, laws, PROOF, proof,
+                MACHINE, 42, 100, 25, failure -> failure.isKind(SaulViolation.Kind.FIELD_MISMATCH),
+                List.of(EXPIRY), options);
+        assertEquals(List.of(), violation.getOriginalTrace().get("init_args"));
+        assertEquals(saved, steps(violation.getOriginalTrace()));
+        assertTrue(steps(violation.getBestTrace()).size() <= saved.size());
+        stale.assertAllStoresClosed();
+    }
+
+    private static byte[] source(String name) throws Exception {
+        return Files.readAllBytes(Path.of(ProviderQuotaRouterTest.class.getResource("/" + name).toURI()));
     }
 
     @Test

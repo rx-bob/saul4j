@@ -49,8 +49,14 @@ public final class ConformanceRunner {
     public SaulViolation assertViolation(String lawsName, byte[] laws, String proofName, byte[] proof,
                                         String machine, long seed, int traces, int maxSteps,
                                         Predicate<SaulViolation.Identity> expected, SaulWitnessOptions saved) {
+        return assertViolation(lawsName, laws, proofName, proof, machine, seed, traces, maxSteps, expected, List.of(), saved);
+    }
+
+    public SaulViolation assertViolation(String lawsName, byte[] laws, String proofName, byte[] proof,
+                                        String machine, long seed, int traces, int maxSteps,
+                                        Predicate<SaulViolation.Identity> expected, List<String> required, SaulWitnessOptions saved) {
         return run(lawsName, laws, proofName, proof, machine, seed,
-                traces, maxSteps, Objects.requireNonNull(expected), List.of(), saved).failure.getViolation();
+                traces, maxSteps, Objects.requireNonNull(expected), required, saved).failure.getViolation();
     }
 
     private RunResult run(String lawsName, byte[] laws, String proofName, byte[] proof,
@@ -78,7 +84,8 @@ public final class ConformanceRunner {
                 unexpected = witnesses.unexpected;
             }
 
-            Map<String, Object> batch = object(JsonCodec.parse(
+            boolean replayOnly = options != null && options.isReplayOnly();
+            Map<String, Object> batch = replayOnly ? Map.of("traces", List.of()) : object(JsonCodec.parse(
                     backend.machineGenerateTraces(bundle, machineName, seed, traces, maxSteps)));
             if (batch.containsKey("error")) {
                 throw new SaulVerificationException("Trace generation failed: " + JsonCodec.writeString(batch));
@@ -384,13 +391,29 @@ public final class ConformanceRunner {
         }
 
         SaulConformanceException replaySavedAndSearch(Predicate<SaulViolation.Identity> expected) {
-            for (Map<String, Object> entry : WitnessFile.read(options.getPath(), machine, contractId, diagnostics)) {
+            List<Map<String, Object>> entries = WitnessFile.read(options.getPath(), machine, contractId, diagnostics, options.isReplayOnly());
+            if (options.isReplayOnly() && !diagnostics.isEmpty()) throw new SaulVerificationException(diagnostics.get(0));
+            if (options.isReplayOnly()) {
+                if (entries.isEmpty()) throw new SaulVerificationException("Empty witness entries in " + options.getPath());
+                if (!required.isEmpty()) {
+                    entries = entries.stream().filter(entry -> required.contains(entry.get("target")))
+                            .collect(java.util.stream.Collectors.toList());
+                }
+                if (entries.isEmpty()) throw new SaulVerificationException(
+                        "No applicable witness entries for " + machine + " and " + required);
+                for (Map<String, Object> entry : entries) {
+                    replayResponse("validate witness " + options.getPath() + " for target " + entry.get("target"),
+                            backend.machineValidateTrace(bundle, machineName, JsonCodec.write(witnessInputs(entry))));
+                }
+            }
+            for (Map<String, Object> entry : entries) {
                 saved.putIfAbsent((String) entry.get("target"), entry);
-                SaulConformanceException failure = attempt(Map.of("init_args", entry.get("init_args"), "steps", entry.get("steps")));
+                SaulConformanceException failure = attempt(witnessInputs(entry));
                 if (failure == null) continue;
                 if (expected == null || expected.test(failure.getViolation().getIdentity())) return failure;
                 if (unexpected == null) unexpected = failure;
             }
+            if (options.isReplayOnly()) return null;
             if (expected != null) return null;
             List<String> outstanding = new ArrayList<>();
             for (Map<String, Object> requirement : current.getRequirements()) {
@@ -410,6 +433,10 @@ public final class ConformanceRunner {
                 if (failure != null) return failure;
             }
             return null;
+        }
+
+        private Map<String, Object> witnessInputs(Map<String, Object> entry) {
+            return Map.of("init_args", entry.get("init_args"), "steps", entry.get("steps"));
         }
 
         private SaulConformanceException attempt(Map<String, Object> trace) {
@@ -435,7 +462,7 @@ public final class ConformanceRunner {
         void publish(Map<String, Object> report) {
             Map<String, Map<String, Object>> refreshed = new LinkedHashMap<>(saved);
             refreshed.putAll(observed);
-            if (!refreshed.equals(saved)) {
+            if (!options.isReplayOnly() && !refreshed.equals(saved)) {
                 WitnessFile.write(options.getPath(), machine, contractId, new ArrayList<>(refreshed.values()));
             }
             report.put("witness_search", search);

@@ -24,6 +24,7 @@ final class PanamaBackend implements NativeBackend {
         static final MethodHandle DESCRIBE = result("machine_describe", ValueLayout.ADDRESS, BYTES);
         static final MethodHandle INIT = result("machine_init", ValueLayout.ADDRESS, BYTES, BYTES);
         static final MethodHandle STEP = result("machine_step", ValueLayout.ADDRESS, BYTES, BYTES, BYTES);
+        static final MethodHandle VALIDATE_TRACE = result("machine_validate_trace", ValueLayout.ADDRESS, BYTES, BYTES);
         static final MethodHandle TRACES = result("machine_generate_traces",
                 ValueLayout.ADDRESS, BYTES, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
         static final MethodHandle REPLAY_START = bind("replay_start",
@@ -134,6 +135,13 @@ final class PanamaBackend implements NativeBackend {
         try (Arena arena = Arena.ofConfined()) {
             return copy((MemorySegment) invoke(Functions.STEP, arena, MemorySegment.ofAddress(bundle),
                     bytes(arena, machine), bytes(arena, state), bytes(arena, action)));
+        }
+    }
+
+    @Override public byte[] machineValidateTrace(long bundle, byte[] machine, byte[] trace) {
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(Functions.VALIDATE_TRACE, arena, MemorySegment.ofAddress(bundle),
+                    bytes(arena, machine), bytes(arena, trace)));
         }
     }
 

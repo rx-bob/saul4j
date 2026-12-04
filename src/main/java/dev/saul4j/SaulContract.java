@@ -12,7 +12,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 @Target(ElementType.TYPE)
 @ExtendWith(SaulExtension.class)
 public @interface SaulContract {
+    /** Explicit laws resource or path. An empty value uses the generated descriptor. */
     String laws() default "";
+    /** With explicit laws, an empty proof selects a standalone source. Otherwise it uses the descriptor proof. */
     String proof() default "";
     String machine() default "";
     long seed() default 42L;

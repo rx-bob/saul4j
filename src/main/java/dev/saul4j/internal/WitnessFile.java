@@ -15,7 +15,7 @@ final class WitnessFile {
 
     private WitnessFile() {}
 
-    static List<Map<String, Object>> read(Path path, String machine, String contractId, List<String> diagnostics) {
+    static List<Map<String, Object>> read(Path path, String machine, String contractId, List<String> diagnostics, boolean strict) {
         try {
             Map<String, Object> file = object(JsonCodec.parse(Files.readAllBytes(path)));
             if (!Long.valueOf(VERSION).equals(file.get("version"))) {
@@ -44,6 +44,7 @@ final class WitnessFile {
             }
             return witnesses;
         } catch (NoSuchFileException missing) {
+            if (strict) throw fileError("Missing Saul witness file " + path, missing);
             return List.of();
         } catch (IOException | IllegalArgumentException failure) {
             throw fileError("Cannot read Saul witness file " + path, failure);
