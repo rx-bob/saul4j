@@ -26,6 +26,7 @@ Set properties in the `saul` extension to change the resource root or package, o
 saul {
     resourceRoot.set(layout.projectDirectory.dir('src/test/saul'))
     packageName.set('example.adapters')
+    numericMode.set('compact')
     contracts {
         create('account') {
             laws.set(layout.projectDirectory.file('src/test/saul/service.saul'))
@@ -44,4 +45,8 @@ saul {
 
 Explicit declarations default the machine to their declaration name and inherit the extension package. Omit `proof` for a standalone source. An explicitly declared laws file replaces its conventional entry. Multiple explicit declarations can use the same laws file. Choose distinct generated packages if two declarations produce the same adapter name.
 
-Test resources use Gradle's normal resource processing. The configured resource root is added to the test resource source set, so a resource's classpath name is relative to that root.
+Test resources use Gradle's normal resource processing. When you select a custom resource root, `processTestResources` also copies resources relative to that directory. Contracts within that root get a generated descriptor for their root-relative resource names, so a typed fixture can call `SaulVerifier.verify(this)` without specifying contract locations. For explicit inputs outside the resource root, provide contract locations yourself and package the files through Gradle resources.
+
+The default numeric mode is `big-integer`. Select `compact` to use narrower Java types for eligible bounded integers. Each project owns its generated source directory. Use `--build-cache` to reuse generation outputs for identical inputs after moving a checkout.
+
+When applied, Checkstyle, SpotBugs 6, and JaCoCo report tasks exclude generated sources or classes by default. Handwritten classes in the generated package stay in the analysis inputs. Set `saul.excludeGeneratedFromAnalysis.set(false)` to include generated code in those tasks. For JaCoCo, this setting affects report inputs.

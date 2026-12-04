@@ -22,6 +22,8 @@ public abstract class SaulExtension {
 
     public abstract DirectoryProperty getResourceRoot();
     public abstract Property<String> getPackageName();
+    public abstract Property<String> getNumericMode();
+    public abstract Property<Boolean> getExcludeGeneratedFromAnalysis();
 
     public NamedDomainObjectContainer<Contract> getContracts() {
         return contracts;

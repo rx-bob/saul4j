@@ -16,13 +16,12 @@ import org.gradle.api.JavaVersion;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.file.FileSystemOperations;
-import org.gradle.api.file.FileTree;
 import org.gradle.api.provider.ListProperty;
 import org.gradle.api.provider.Property;
+import org.gradle.api.tasks.CacheableTask;
 import org.gradle.api.tasks.Classpath;
 import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.InputFile;
-import org.gradle.api.tasks.InputFiles;
 import org.gradle.api.tasks.Internal;
 import org.gradle.api.tasks.Nested;
 import org.gradle.api.tasks.Optional;
@@ -32,6 +31,7 @@ import org.gradle.api.tasks.PathSensitivity;
 import org.gradle.api.tasks.TaskAction;
 import org.gradle.process.ExecOperations;
 
+@CacheableTask
 public abstract class GenerateAdapters extends DefaultTask {
     private static final String LAWS_SUFFIX = ".laws.saul";
     private static final String PROOF_SUFFIX = ".proof.saul";
@@ -39,22 +39,16 @@ public abstract class GenerateAdapters extends DefaultTask {
     @Classpath public abstract ConfigurableFileCollection getGeneratorClasspath();
     @Internal public abstract DirectoryProperty getResourceRoot();
     @Input public abstract Property<String> getPackageName();
-    @Nested public abstract ListProperty<Declaration> getContracts();
+    @Input public abstract Property<String> getNumericMode();
+    @Internal public abstract ListProperty<Declaration> getContracts();
     @OutputDirectory public abstract DirectoryProperty getOutputDirectory();
-
-    @InputFiles
-    @PathSensitive(PathSensitivity.RELATIVE)
-    public FileTree getConventionalSources() {
-        return getResourceRoot().getAsFileTree().matching(patterns ->
-                patterns.include("**/*" + LAWS_SUFFIX, "**/*" + PROOF_SUFFIX));
-    }
 
     @Inject protected abstract ExecOperations getExecOperations();
     @Inject protected abstract FileSystemOperations getFileOperations();
 
     @TaskAction
     public void generate() throws IOException {
-        List<Declaration> declarations = declarations();
+        List<Declaration> declarations = getResolvedContracts();
         Path scratch = getTemporaryDir().toPath();
         getFileOperations().delete(spec -> spec.delete(scratch));
         Path combined = Files.createDirectories(scratch.resolve("combined"));
@@ -83,11 +77,12 @@ public abstract class GenerateAdapters extends DefaultTask {
         });
     }
 
-    private List<Declaration> declarations() {
+    @Nested
+    public List<Declaration> getResolvedContracts() {
         List<Declaration> explicit = getContracts().get();
         List<Declaration> declarations = new ArrayList<>(explicit);
-        getConventionalSources().getFiles().stream()
-                .filter(file -> file.getName().endsWith(LAWS_SUFFIX))
+        getResourceRoot().getAsFileTree().matching(patterns -> patterns.include("**/*" + LAWS_SUFFIX))
+                .getFiles().stream()
                 .filter(file -> explicit.stream().noneMatch(entry -> entry.laws.equals(file)))
                 .sorted()
                 .forEach(laws -> {
@@ -95,15 +90,19 @@ public abstract class GenerateAdapters extends DefaultTask {
                     File proof = new File(laws.getParentFile(), name + PROOF_SUFFIX);
                     declarations.add(new Declaration(name, laws, proof.isFile() ? proof : null, name, null));
                 });
-        return declarations;
+        Path root = getResourceRoot().get().getAsFile().toPath();
+        return declarations.stream().map(declaration -> declaration.withResources(root)).toList();
     }
 
     private void generate(Declaration declaration, Path stage) {
         List<String> args = new ArrayList<>(List.of("--laws", declaration.laws.getAbsolutePath(),
                 "--machine", declaration.machine, "--package",
                 declaration.packageName == null ? getPackageName().get() : declaration.packageName,
-                "--output", stage.toString()));
+                "--output", stage.toString(), "--numeric-mode", getNumericMode().get()));
         if (declaration.proof != null) args.addAll(List.of("--proof", declaration.proof.getAbsolutePath()));
+        if (!declaration.resources.isEmpty()) {
+            args.addAll(List.of("--resource-root", getResourceRoot().get().getAsFile().getAbsolutePath()));
+        }
         getExecOperations().javaexec(spec -> {
             spec.classpath(getGeneratorClasspath());
             spec.getMainClass().set("dev.saul4j.codegen.ContractGenerator");
@@ -120,6 +119,7 @@ public abstract class GenerateAdapters extends DefaultTask {
         private final File proof;
         private final String machine;
         private final String packageName;
+        private final List<String> resources;
 
         Declaration(SaulExtension.Contract contract) {
             this(contract.getName(), contract.getLaws().isPresent() ? contract.getLaws().get().getAsFile() : null,
@@ -132,11 +132,39 @@ public abstract class GenerateAdapters extends DefaultTask {
         }
 
         private Declaration(String name, File laws, File proof, String machine, String packageName) {
+            this(name, laws, proof, machine, packageName, List.of());
+        }
+
+        private Declaration(String name, File laws, File proof, String machine, String packageName,
+                            List<String> resources) {
             this.name = name;
             this.laws = laws;
             this.proof = proof;
             this.machine = machine;
             this.packageName = packageName;
+            this.resources = resources;
+        }
+
+        private Declaration withResources(Path root) {
+            if (!Files.isDirectory(root) || !laws.isFile()) return this;
+            try {
+                Path directory = root.toRealPath();
+                Path lawsPath = laws.toPath().toRealPath();
+                Path proofPath = proof == null ? null : proof.toPath().toRealPath();
+                if (!lawsPath.startsWith(directory) || (proofPath != null && !proofPath.startsWith(directory))) {
+                    return this;
+                }
+                List<String> names = new ArrayList<>();
+                names.add(resource(directory, lawsPath));
+                if (proofPath != null) names.add(resource(directory, proofPath));
+                return new Declaration(name, laws, proof, machine, packageName, List.copyOf(names));
+            } catch (IOException failure) {
+                throw new GradleException("Cannot resolve Saul resources for " + description(), failure);
+            }
+        }
+
+        private static String resource(Path root, Path file) {
+            return root.relativize(file).toString().replace(File.separatorChar, '/');
         }
 
         @Input public String getName() { return name; }
@@ -144,6 +172,7 @@ public abstract class GenerateAdapters extends DefaultTask {
         @Optional @InputFile @PathSensitive(PathSensitivity.RELATIVE) public File getProof() { return proof; }
         @Input public String getMachine() { return machine; }
         @Optional @Input public String getPackageName() { return packageName; }
+        @Input public List<String> getResources() { return resources; }
 
         private String description() { return laws + " (" + machine + ", declaration " + name + ")"; }
     }

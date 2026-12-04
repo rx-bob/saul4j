@@ -1,4 +1,3 @@
-import dev.saul4j.SaulContract;
 import dev.saul4j.SaulReplayScope;
 import dev.saul4j.SaulTransition;
 import dev.saul4j.SaulVerifier;
@@ -9,12 +8,8 @@ import org.junit.jupiter.api.Test;
 class AccountFixture implements AccountAdapter<AccountFixture.Account> {
     @Test
     void generatedAdapterVerifies() {
-        SaulVerifier.verify(new Subject());
+        SaulVerifier.verify(new AccountFixture());
     }
-
-    @SaulContract(laws = "/contracts/Account.laws.saul", proof = "/contracts/Account.proof.saul",
-            machine = "Account", traces = 10, maxSteps = 10)
-    static class Subject extends AccountFixture {}
 
     static class Account {
         BigInteger balance;
