@@ -9,6 +9,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ProviderQuotaRouterEffectsTest {
@@ -78,6 +79,30 @@ final class ProviderQuotaRouterEffectsTest {
         assertTrue(fixture.sawRejectedQueryWithCharge);
     }
 
+    @Test
+    void skippingARequiredZeroCostQueryFailsWithUnchangedWorldAndMatchingState() {
+        String laws = LAWS.replace("  action query()", "  action query()\n  monitor query requires provider_query");
+        String proof = PROOF.replace("  on query() do",
+                "  on query() do\n    expect provider_query(1, 1)\n    expect provider_query(1, 1)");
+        Fixture correct = new Fixture();
+        verify(correct, laws, proof);
+
+        Fixture missing = new Fixture();
+        missing.skipQuery = true;
+        SaulConformanceException error = assertThrows(
+                SaulConformanceException.class, () -> verify(missing, laws, proof));
+        assertEquals("effect_missing", error.getViolation().getKind());
+        assertEquals(List.of("effects", "provider_query"), error.getViolation().getFieldPath());
+        assertEquals(List.of(1L, 1L), error.getViolation().getExpected());
+        assertEquals(Boolean.TRUE, missing.firstSkippedQueryWasActive);
+    }
+
+    private static void verify(Fixture fixture, String laws, String proof) {
+        new ConformanceRunner(NativeLoader.load(), new MachineAdapter(fixture)).verify(
+                "LAWS", laws.getBytes(StandardCharsets.UTF_8), "PROOF",
+                proof.getBytes(StandardCharsets.UTF_8), "Provider", 42, 30, 55);
+    }
+
     @SaulContract(rejections = {
         @SaulContract.Rejection(action = "query_rejected", exception = Declined.class, reason = "declined")
     }, laws = "", machine = "Provider")
@@ -85,6 +110,8 @@ final class ProviderQuotaRouterEffectsTest {
         boolean sawCharge;
         boolean sawQuota;
         boolean sawRejectedQueryWithCharge;
+        boolean skipQuery;
+        Boolean firstSkippedQueryWasActive;
 
         @SaulSubject
         public Subject subject(SaulReplayScope scope) {
@@ -106,7 +133,13 @@ final class ProviderQuotaRouterEffectsTest {
 
         @SaulAction("query")
         public void query() {
-            queryTwice();
+            if (fixture.skipQuery) {
+                if (fixture.firstSkippedQueryWasActive == null) {
+                    fixture.firstSkippedQueryWasActive = (Long) world.read("ttl") > 0;
+                }
+            } else {
+                queryTwice();
+            }
             reads++;
         }
 
