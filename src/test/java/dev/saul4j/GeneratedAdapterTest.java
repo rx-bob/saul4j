@@ -85,6 +85,30 @@ final class GeneratedAdapterTest {
     }
 
     @Test
+    void worldFieldRenameBreaksStaleJava11Source(@TempDir Path temp) throws Exception {
+        Path laws = contract("contracts/ProviderQuotaRouter.laws.saul");
+        Path proof = contract("contracts/ProviderQuotaRouter.proof.saul");
+        String machine = "ProviderQuotaRouter";
+        Path generated = ContractGenerator.generate(laws, proof, machine, PACKAGE, temp.resolve("original"));
+        Path use = temp.resolve("WorldReader.java");
+        Files.writeString(use, String.join("\n", "import dev.saul4j.SaulReplayScope;",
+                "import dev.saul4j.generated.ProviderQuotaRouterAdapter;", "public class WorldReader {",
+                "  public boolean owned(SaulReplayScope scope) {",
+                "    return ProviderQuotaRouterAdapter.context(scope).world().firstOwned();", "  }", "}"));
+        Compilation valid = compile(generated, use, temp.resolve("valid"));
+        assertEquals(0, valid.status, valid.output);
+
+        Path changedLaws = temp.resolve(laws.getFileName());
+        Path changedProof = temp.resolve(proof.getFileName());
+        Files.writeString(changedLaws, Files.readString(laws).replace("first_owned", "first_active"));
+        Files.writeString(changedProof, Files.readString(proof).replace("first_owned", "first_active"));
+        Path renamed = ContractGenerator.generate(changedLaws, changedProof, machine, PACKAGE, temp.resolve("renamed"));
+        Compilation stale = compile(renamed, use, temp.resolve("stale-world"));
+        assertNotEquals(0, stale.status);
+        assertTrue(stale.output.contains("firstOwned"), stale.output);
+    }
+
+    @Test
     void compilesGeneratedRecursiveGenericValuesAtJava11(@TempDir Path temp) throws Exception {
         Path laws = temp.resolve("TreeStore.laws.saul");
         Path proof = temp.resolve("TreeStore.proof.saul");

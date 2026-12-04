@@ -1,11 +1,15 @@
 package dev.saul4j;
 
+import dev.saul4j.generated.ProviderQuotaRouterAdapter;
+import dev.saul4j.generated.ProviderQuotaRouterAdapter.Topic;
+import dev.saul4j.generated.ProviderQuotaRouterAdapter.World;
 import dev.saul4j.internal.JsonCodec;
 import dev.saul4j.internal.MachineAdapter.StepResult;
 import dev.saul4j.internal.NativeBackend;
 import dev.saul4j.internal.NativeLoader;
 import dev.saul4j.internal.ReplayBinding;
 import java.io.InputStream;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,11 +17,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class PortableRouterReplayTest {
@@ -46,6 +52,56 @@ final class PortableRouterReplayTest {
         replayCaptured(expected, false);
         replayCaptured(expected, true);
         if (output != null) Files.write(Path.of(output), JsonCodec.write(actual));
+    }
+
+    @Test
+    void typedWorldReadsAreLiveAndScopedToEachReplay() throws Throwable {
+        withReplay((backend, left, identity) -> withReplay((rightBackend, right, rightIdentity) -> {
+            assertEquals(identity, rightIdentity);
+            initializeFromCapture(backend, left);
+            initializeFromCapture(rightBackend, right);
+
+            AtomicInteger reads = new AtomicInteger();
+            AtomicInteger closes = new AtomicInteger();
+            World retained;
+            try (SaulReplayScope leftScope = new SaulReplayScope(field -> {
+                reads.incrementAndGet();
+                return ok(backend.replayWorldRead(left, bytes(field))).get("value");
+            }); SaulReplayScope rightScope = new SaulReplayScope(
+                    field -> ok(rightBackend.replayWorldRead(right, bytes(field))).get("value"))) {
+                ProviderQuotaRouterAdapter.Context leftContext = ProviderQuotaRouterAdapter.context(leftScope);
+                leftContext.register(closes::incrementAndGet);
+                retained = leftContext.world();
+                World other = ProviderQuotaRouterAdapter.context(rightScope).world();
+
+                Map<Topic, BigInteger> before = retained.firstTtl();
+                assertEquals(1, reads.get());
+                assertEquals(BigInteger.valueOf(7), before.get(Topic.T1));
+                assertThrows(UnsupportedOperationException.class, () -> before.put(Topic.T1, BigInteger.ZERO));
+
+                byte[] advance = JsonCodec.write(request("advance_day"));
+                for (int day = 0; day < 6; day++) ok(backend.replayApplyEnvironment(left, advance));
+                assertEquals(BigInteger.ONE, retained.firstTtl().get(Topic.T1));
+                ok(backend.replayApplyEnvironment(left, advance));
+                assertEquals(BigInteger.ZERO, retained.firstTtl().get(Topic.T1));
+                assertEquals(BigInteger.valueOf(7), other.firstTtl().get(Topic.T1));
+                assertEquals(BigInteger.valueOf(7), before.get(Topic.T1));
+
+                ok(backend.replayApplyEnvironment(left, JsonCodec.write(request("revoke", atom("first")))));
+                assertFalse(retained.firstOwned());
+                assertTrue(other.firstOwned());
+            }
+            assertEquals(1, closes.get());
+            assertThrows(IllegalStateException.class, retained::firstTtl);
+            return null;
+        }));
+    }
+
+    private static void initializeFromCapture(NativeBackend backend, long replay) throws Exception {
+        Map<String, Object> capture = object(JsonCodec.parse(resource("router_observations.json")));
+        Map<String, Object> init = object(capture.get("init"));
+        ok(backend.replayBeginInit(replay, JsonCodec.write(init.get("args"))));
+        assertEquals("matched", ok(backend.replayFinishInit(replay, JsonCodec.write(init.get("observation")))).get("kind"));
     }
 
     private static Map<String, Object> capture(ReplayBinding binding, List<Map<String, Object>> script) throws Throwable {

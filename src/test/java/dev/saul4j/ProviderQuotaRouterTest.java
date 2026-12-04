@@ -246,11 +246,12 @@ final class ProviderQuotaRouterTest {
         Fixture(Variant variant) { this.variant = variant; }
 
         @Override public SaulTransition<Router> initialize(InitArgs args, SaulReplayScope scope) {
-            PrimaryStore primary = scope.register(new PrimaryStore());
-            ReverseStore reverse = scope.register(new ReverseStore());
+            Context context = ProviderQuotaRouterAdapter.context(scope);
+            PrimaryStore primary = context.register(new PrimaryStore());
+            ReverseStore reverse = context.register(new ReverseStore());
             primaries.add(primary);
             reverses.add(reverse);
-            Router router = new Router(this, primary, reverse, new Provider(scope.world(), scope.effects()));
+            Router router = new Router(this, primary, reverse, new Provider(context.world(), scope.effects()));
             router.assign(Topic.T1, Account.FIRST);
             router.assign(Topic.T2, Account.SECOND);
             return SaulTransition.accepted(router);
@@ -434,22 +435,24 @@ final class ProviderQuotaRouterTest {
     }
 
     static final class Provider {
-        private final SaulWorldView world;
+        private final ProviderQuotaRouterAdapter.World world;
         private final SaulWorldEffects effects;
 
-        Provider(SaulWorldView world, SaulWorldEffects effects) {
+        Provider(ProviderQuotaRouterAdapter.World world, SaulWorldEffects effects) {
             this.world = world;
             this.effects = effects;
         }
 
-        boolean owned(Account account) { return Boolean.TRUE.equals(world.read(key(account) + "_owned")); }
+        boolean owned(Account account) { return account == Account.FIRST ? world.firstOwned() : world.secondOwned(); }
 
         int ttl(Account account, Topic topic) {
-            Map<?, ?> leases = (Map<?, ?>) world.read(key(account) + "_ttl");
-            return ((Number) leases.get(key(topic))).intValue();
+            Map<Topic, BigInteger> leases = account == Account.FIRST ? world.firstTtl() : world.secondTtl();
+            return leases.get(topic).intValueExact();
         }
 
-        int used(Account account) { return ((Number) world.read(key(account) + "_used")).intValue(); }
+        int used(Account account) {
+            return (account == Account.FIRST ? world.firstUsed() : world.secondUsed()).intValueExact();
+        }
 
         Query query(Account account, Topic topic) {
             Map<?, ?> result = (Map<?, ?>) effects.call("provider_query", variant(account), variant(topic));

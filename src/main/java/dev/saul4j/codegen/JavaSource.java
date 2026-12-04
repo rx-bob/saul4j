@@ -24,6 +24,7 @@ final class JavaSource {
         java.line("import dev.saul4j.SaulReplayScope;");
         java.line("import dev.saul4j.SaulTransition;");
         java.line("import dev.saul4j.SaulTypedMachine;");
+        if (schema.world != null) java.line("import dev.saul4j.SaulWorldView;");
         java.line("import java.math.BigInteger;");
         java.line("import java.util.Collections;");
         java.line("import java.util.LinkedHashMap;");
@@ -34,6 +35,7 @@ final class JavaSource {
         java.open("public interface " + schema.interfaceName + "<S> extends SaulTypedMachine<S>");
         java.api(schema);
         java.bridges(schema);
+        if (schema.world != null) java.context(schema.world);
         java.record("InitArgs", schema.init, "");
         for (Variant action : schema.actions) {
             if (!action.members.isEmpty()) java.record(action.typeName, action.members, "");
@@ -88,6 +90,40 @@ final class JavaSource {
         open("@Override default Map<String, Object> snapshot(S subject) throws Throwable");
         line("Observation observation = Objects.requireNonNull(observe(subject), \"observation\");");
         writeMembers(schema.state, "observation");
+        close();
+        line("");
+    }
+
+    private void context(List<Member> world) {
+        open("static Context context(SaulReplayScope scope)");
+        line("return new Context(Objects.requireNonNull(scope, \"scope\"));");
+        close();
+        line("");
+        open("final class Context");
+        line("private final SaulReplayScope scope;");
+        line("private final World world;");
+        line("");
+        open("private Context(SaulReplayScope scope)");
+        line("this.scope = scope;");
+        line("this.world = new World(scope.world());");
+        close();
+        line("");
+        line("public World world() { return world; }");
+        line("public <T extends java.lang.AutoCloseable> T register(T resource) { return scope.register(resource); }");
+        close();
+        line("");
+        open("final class World");
+        line("private final SaulWorldView view;");
+        line("");
+        open("private World(SaulWorldView view)");
+        line("this.view = view;");
+        close();
+        for (Member field : world) {
+            line("");
+            open("public " + typeName(field.type) + " " + field.javaName + "()");
+            line("return " + read(field.type, "view.read(" + literal(field.wireName) + ")") + ";");
+            close();
+        }
         close();
         line("");
     }
