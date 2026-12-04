@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.Predicate;
 
@@ -19,28 +20,53 @@ public final class SaulVerifier {
 
     /** Verifies the contract using the annotated fixture and its subject binding. */
     public static void verify(Object fixture) {
-        Objects.requireNonNull(fixture, "fixture");
-        run(fixture.getClass(), fixture, null);
+        verifyWithCoverage(fixture);
     }
 
     /** Verifies a contract with a class-based subject binding. */
     public static void verify(Class<?> fixtureType) {
-        run(Objects.requireNonNull(fixtureType, "fixtureType"), null, null);
+        verifyWithCoverage(fixtureType);
+    }
+
+    /** Verifies an annotated fixture and returns its observed coverage. */
+    public static SaulCoverageReport verifyWithCoverage(Object fixture) {
+        Objects.requireNonNull(fixture, "fixture");
+        return verifyWithCoverage(fixture.getClass(), fixture);
+    }
+
+    /** Verifies a class-based binding and returns its observed coverage. */
+    public static SaulCoverageReport verifyWithCoverage(Class<?> fixtureType) {
+        return verifyWithCoverage(Objects.requireNonNull(fixtureType, "fixtureType"), null);
     }
 
     /** Finds and minimizes a conformance failure whose identity matches the predicate. */
     public static SaulViolation assertViolation(Object fixture, Predicate<SaulViolation.Identity> expected) {
         Objects.requireNonNull(fixture, "fixture");
-        return run(fixture.getClass(), fixture, Objects.requireNonNull(expected, "expected"));
+        return assertViolation(fixture.getClass(), fixture, expected);
     }
 
     /** Finds and minimizes a matching violation for a class-based subject binding. */
     public static SaulViolation assertViolation(Class<?> fixtureType, Predicate<SaulViolation.Identity> expected) {
-        return run(Objects.requireNonNull(fixtureType, "fixtureType"), null,
-                Objects.requireNonNull(expected, "expected"));
+        return assertViolation(Objects.requireNonNull(fixtureType, "fixtureType"), null, expected);
     }
 
-    private static SaulViolation run(Class<?> fixture, Object instance, Predicate<SaulViolation.Identity> expected) {
+    private static SaulCoverageReport verifyWithCoverage(Class<?> fixture, Object instance) {
+        Binding binding = bind(fixture, instance);
+        SaulContract contract = binding.contract;
+        return binding.runner.verifyWithCoverage(contract.laws(), binding.laws, binding.proofName, binding.proof,
+                contract.machine(), contract.seed(), contract.traces(), contract.maxSteps(),
+                List.of(contract.requiredCoverage()));
+    }
+
+    private static SaulViolation assertViolation(Class<?> fixture, Object instance, Predicate<SaulViolation.Identity> expected) {
+        Objects.requireNonNull(expected, "expected");
+        Binding binding = bind(fixture, instance);
+        SaulContract contract = binding.contract;
+        return binding.runner.assertViolation(contract.laws(), binding.laws, binding.proofName, binding.proof,
+                contract.machine(), contract.seed(), contract.traces(), contract.maxSteps(), expected);
+    }
+
+    private static Binding bind(Class<?> fixture, Object instance) {
         SaulContract contract = fixture.getAnnotation(SaulContract.class);
         if (contract == null) {
             throw new SaulVerificationException("Missing @SaulContract on " + fixture.getName());
@@ -67,14 +93,23 @@ public final class SaulVerifier {
         } else {
             adapter = new MachineAdapter(subjectClass(fixture), fixture, contract.rejectedExceptions());
         }
-        ConformanceRunner runner = new ConformanceRunner(NativeLoader.load(), adapter);
-        if (expected != null) {
-            return runner.assertViolation(contract.laws(), laws, proofName, proof, contract.machine(),
-                    contract.seed(), contract.traces(), contract.maxSteps(), expected);
+        return new Binding(contract, laws, proofName, proof, new ConformanceRunner(NativeLoader.load(), adapter));
+    }
+
+    private static final class Binding {
+        final SaulContract contract;
+        final byte[] laws;
+        final String proofName;
+        final byte[] proof;
+        final ConformanceRunner runner;
+
+        Binding(SaulContract contract, byte[] laws, String proofName, byte[] proof, ConformanceRunner runner) {
+            this.contract = contract;
+            this.laws = laws;
+            this.proofName = proofName;
+            this.proof = proof;
+            this.runner = runner;
         }
-        runner.verify(contract.laws(), laws, proofName, proof, contract.machine(), contract.seed(),
-                contract.traces(), contract.maxSteps());
-        return null;
     }
 
     private static boolean hasFactory(Class<?> type) {

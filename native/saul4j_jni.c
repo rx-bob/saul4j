@@ -126,6 +126,42 @@ JNIEXPORT jlong JNICALL JNI_METHOD(replayStart)(JNIEnv *env, jobject self,
     return (jlong)(intptr_t)replay;
 }
 
+JNIEXPORT jlong JNICALL JNI_METHOD(coverageStart)(JNIEnv *env, jobject self,
+    jlong bundle, jbyteArray machine) {
+    (void)self;
+    Input input = {.array = machine};
+    SaulCoverage *coverage = NULL;
+    if (read_inputs(env, &input, 1)) {
+        coverage = saul_coverage_start((SaulBundle *)(intptr_t)bundle, input.bytes);
+    }
+    release_inputs(env, &input, 1);
+    return (jlong)(intptr_t)coverage;
+}
+
+JNIEXPORT jlong JNICALL JNI_METHOD(replayStartCovered)(JNIEnv *env, jobject self,
+    jlong coverage, jint purpose) {
+    (void)env;
+    (void)self;
+    return (jlong)(intptr_t)saul_replay_start_covered((SaulCoverage *)(intptr_t)coverage, (uint32_t)purpose);
+}
+
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(coverageReportRequired)(JNIEnv *env, jobject self,
+    jlong coverage, jbyteArray required) {
+    (void)self;
+    Input input = {.array = required};
+    SaulBytes output = {0};
+    bool read = read_inputs(env, &input, 1);
+    if (read) output = saul_coverage_report_required((SaulCoverage *)(intptr_t)coverage, input.bytes);
+    release_inputs(env, &input, 1);
+    return read ? copy_output(env, output) : NULL;
+}
+
+JNIEXPORT void JNICALL JNI_METHOD(coverageFree)(JNIEnv *env, jobject self, jlong coverage) {
+    (void)env;
+    (void)self;
+    saul_coverage_free((SaulCoverage *)(intptr_t)coverage);
+}
+
 static jbyteArray replay_call(JNIEnv *env, jlong replay, jbyteArray json,
     SaulBytes (*operation)(SaulReplay *, SaulBytes)) {
     Input input = {.array = json};

@@ -1,6 +1,8 @@
 package dev.saul4j.internal;
 
 import dev.saul4j.SaulConformanceException;
+import dev.saul4j.SaulCoverageException;
+import dev.saul4j.SaulCoverageReport;
 import dev.saul4j.SaulReplayScope;
 import dev.saul4j.SaulVerificationException;
 import dev.saul4j.SaulViolation;
@@ -12,6 +14,7 @@ import java.util.Objects;
 import java.util.function.Predicate;
 
 public final class ConformanceRunner {
+    private static final int NORMAL_REPLAY = 0;
     private final NativeBackend backend;
     private final ReplayBinding adapter;
 
@@ -26,23 +29,31 @@ public final class ConformanceRunner {
 
     public void verify(String lawsName, byte[] laws, String proofName, byte[] proof,
                        String machine, long seed, int traces, int maxSteps) {
-        SaulConformanceException failure = findViolation(lawsName, laws, proofName, proof, machine, seed,
-                traces, maxSteps, null);
-        if (failure != null) throw failure;
+        verifyWithCoverage(lawsName, laws, proofName, proof, machine, seed, traces, maxSteps, List.of());
+    }
+
+    public SaulCoverageReport verifyWithCoverage(String lawsName, byte[] laws, String proofName, byte[] proof,
+                                                 String machine, long seed, int traces, int maxSteps,
+                                                 List<String> required) {
+        RunResult result = run(lawsName, laws, proofName, proof, machine, seed, traces, maxSteps, null, required);
+        if (result.failure != null) throw result.failure;
+        if (!result.coverage.requirementsMet()) throw new SaulCoverageException(result.coverage);
+        return result.coverage;
     }
 
     public SaulViolation assertViolation(String lawsName, byte[] laws, String proofName, byte[] proof,
                                         String machine, long seed, int traces, int maxSteps,
                                         Predicate<SaulViolation.Identity> expected) {
-        return findViolation(lawsName, laws, proofName, proof, machine, seed,
-                traces, maxSteps, Objects.requireNonNull(expected)).getViolation();
+        return run(lawsName, laws, proofName, proof, machine, seed,
+                traces, maxSteps, Objects.requireNonNull(expected), List.of()).failure.getViolation();
     }
 
-    private SaulConformanceException findViolation(String lawsName, byte[] laws, String proofName, byte[] proof,
-                                                    String machine, long seed, int traces, int maxSteps,
-                                                    Predicate<SaulViolation.Identity> expected) {
+    private RunResult run(String lawsName, byte[] laws, String proofName, byte[] proof,
+                          String machine, long seed, int traces, int maxSteps,
+                          Predicate<SaulViolation.Identity> expected, List<String> required) {
         long bundle = backend.bundleCompile(bytes(lawsName), laws, bytes(proofName), proof);
         if (bundle == 0) throw new SaulVerificationException("libsaul could not allocate a contract bundle");
+        long coverage = 0;
         try {
             Map<String, Object> verification = object(JsonCodec.parse(backend.bundleVerify(bundle)));
             if (!Boolean.TRUE.equals(verification.get("ok"))) {
@@ -54,14 +65,18 @@ public final class ConformanceRunner {
             if (batch.containsKey("error")) {
                 throw new SaulVerificationException("Trace generation failed: " + JsonCodec.writeString(batch));
             }
+            if (expected == null) {
+                coverage = backend.coverageStart(bundle, machineName);
+                if (coverage == 0) throw new SaulVerificationException("libsaul could not start a coverage run");
+            }
             SaulConformanceException unexpected = null;
             for (Object value : array(batch.get("traces"))) {
                 Map<String, Object> trace = object(value);
-                Divergence failure = replay(bundle, machineName, trace);
+                Divergence failure = replay(bundle, machineName, trace, coverage);
                 if (failure == null) continue;
                 SaulViolation.Identity identity = failure.identity(machine);
                 if (expected == null || expected.test(identity)) {
-                    return shrink(bundle, machineName, seed, trace, failure, identity);
+                    return new RunResult(shrink(bundle, machineName, seed, trace, failure, identity), null);
                 }
                 if (unexpected == null || failure.getSuppressed().length != 0) {
                     unexpected = conformanceException(machine, seed, trace, trace, failure, failure);
@@ -75,13 +90,19 @@ public final class ConformanceRunner {
                 }
                 throw new AssertionError("Expected a matching Saul violation but every replay conformed");
             }
-            return null;
+            Map<String, Object> report = replayResponse("report coverage",
+                    backend.coverageReportRequired(coverage, JsonCodec.write(required)));
+            return new RunResult(null, new SaulCoverageReport(report));
         } catch (ReplayCleanupFailure cleanupFailure) {
             SaulVerificationException error = new SaulVerificationException("Saul replay cleanup failed");
             error.initCause(cleanupFailure.getCause());
             throw error;
         } finally {
-            backend.bundleFree(bundle);
+            try {
+                if (coverage != 0) backend.coverageFree(coverage);
+            } finally {
+                backend.bundleFree(bundle);
+            }
         }
     }
 
@@ -133,7 +154,7 @@ public final class ConformanceRunner {
     }
 
     private Divergence replayCandidate(long bundle, byte[] machine, Map<String, Object> trace) {
-        Divergence candidate = replay(bundle, machine, trace);
+        Divergence candidate = replay(bundle, machine, trace, 0);
         if (candidate != null && candidate.getSuppressed().length > 0) {
             Throwable[] failures = candidate.getSuppressed();
             ReplayCleanupFailure cleanup = new ReplayCleanupFailure(failures[0]);
@@ -143,8 +164,8 @@ public final class ConformanceRunner {
         return candidate;
     }
 
-    private Divergence replay(long bundle, byte[] machine, Map<String, Object> trace) {
-        long replay = backend.replayStart(bundle, machine);
+    private Divergence replay(long bundle, byte[] machine, Map<String, Object> trace, long coverage) {
+        long replay = coverage == 0 ? backend.replayStart(bundle, machine) : backend.replayStartCovered(coverage, NORMAL_REPLAY);
         if (replay == 0) throw new SaulVerificationException("libsaul could not start a replay session");
         boolean replayCompleted = false;
         try (AutoCloseable session = () -> backend.replayFree(replay);
@@ -280,6 +301,16 @@ public final class ConformanceRunner {
 
         ReplayCleanupFailure(Throwable cause) {
             super(cause);
+        }
+    }
+
+    private static final class RunResult {
+        final SaulConformanceException failure;
+        final SaulCoverageReport coverage;
+
+        RunResult(SaulConformanceException failure, SaulCoverageReport coverage) {
+            this.failure = failure;
+            this.coverage = coverage;
         }
     }
 

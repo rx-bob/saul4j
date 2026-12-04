@@ -9,6 +9,10 @@ public interface NativeBackend {
     byte[] machineStep(long bundle, byte[] machine, byte[] state, byte[] action);
     byte[] machineGenerateTraces(long bundle, byte[] machine, long seed, int count, int maxSteps);
     long replayStart(long bundle, byte[] machine);
+    long coverageStart(long bundle, byte[] machine);
+    long replayStartCovered(long coverage, int purpose);
+    byte[] coverageReportRequired(long coverage, byte[] required);
+    void coverageFree(long coverage);
     byte[] replayBeginInit(long replay, byte[] args);
     byte[] replayFinishInit(long replay, byte[] observation);
     byte[] replayBeginAction(long replay, byte[] action);

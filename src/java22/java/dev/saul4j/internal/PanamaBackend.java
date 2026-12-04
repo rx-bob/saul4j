@@ -28,6 +28,12 @@ final class PanamaBackend implements NativeBackend {
                 ValueLayout.ADDRESS, BYTES, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
         static final MethodHandle REPLAY_START = bind("replay_start",
                 FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, BYTES));
+        static final MethodHandle COVERAGE_START = bind("coverage_start",
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, BYTES));
+        static final MethodHandle COVERED_REPLAY_START = bind("replay_start_covered",
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        static final MethodHandle COVERAGE_REPORT = result("coverage_report_required", ValueLayout.ADDRESS, BYTES);
+        static final MethodHandle COVERAGE_FREE = bind("coverage_free", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
         static final MethodHandle BEGIN_INIT = result("replay_begin_init", ValueLayout.ADDRESS, BYTES);
         static final MethodHandle FINISH_INIT = result("replay_finish_init", ValueLayout.ADDRESS, BYTES);
         static final MethodHandle BEGIN_ACTION = result("replay_begin_action", ValueLayout.ADDRESS, BYTES);
@@ -142,6 +148,25 @@ final class PanamaBackend implements NativeBackend {
             return ((MemorySegment) invoke(Functions.REPLAY_START, MemorySegment.ofAddress(bundle),
                     bytes(arena, machine))).address();
         }
+    }
+
+    @Override public long coverageStart(long bundle, byte[] machine) {
+        try (Arena arena = Arena.ofConfined()) {
+            return ((MemorySegment) invoke(Functions.COVERAGE_START, MemorySegment.ofAddress(bundle),
+                    bytes(arena, machine))).address();
+        }
+    }
+
+    @Override public long replayStartCovered(long coverage, int purpose) {
+        return ((MemorySegment) invoke(Functions.COVERED_REPLAY_START, MemorySegment.ofAddress(coverage), purpose)).address();
+    }
+
+    @Override public byte[] coverageReportRequired(long coverage, byte[] required) {
+        return replayCall(Functions.COVERAGE_REPORT, coverage, required);
+    }
+
+    @Override public void coverageFree(long coverage) {
+        invoke(Functions.COVERAGE_FREE, MemorySegment.ofAddress(coverage));
     }
 
     @Override public byte[] replayBeginInit(long replay, byte[] args) {

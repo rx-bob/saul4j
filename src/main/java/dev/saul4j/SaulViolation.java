@@ -53,7 +53,7 @@ public final class SaulViolation {
     public Optional<String> getLawName() { return identity.getLawName(); }
     public Identity getIdentity() { return identity; }
 
-    private static Map<String, Object> copyObject(Map<String, Object> value) {
+    static Map<String, Object> copyObject(Map<String, Object> value) {
         Map<String, Object> copy = new LinkedHashMap<>();
         value.forEach((name, entry) -> copy.put(name, copyValue(entry)));
         return Collections.unmodifiableMap(copy);

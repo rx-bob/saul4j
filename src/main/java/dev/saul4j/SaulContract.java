@@ -18,6 +18,8 @@ public @interface SaulContract {
     long seed() default 42L;
     int traces() default 100;
     int maxSteps() default 25;
+    /** Named law premises that must be exercised during successful verification. */
+    String[] requiredCoverage() default {};
     Class<? extends Throwable>[] rejectedExceptions() default {
         IllegalArgumentException.class,
         IllegalStateException.class

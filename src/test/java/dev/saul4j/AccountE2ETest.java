@@ -33,7 +33,7 @@ final class AccountE2ETest {
     private static final String PROOF = "contracts/Account.proof.saul";
 
     @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 100, maxSteps = 20, seed = 42,
-            rejections = {
+            requiredCoverage = "frozen_blocks_withdraw", rejections = {
                 @SaulContract.Rejection(exception = BelowMinimum.class, reason = "below_minimum"),
                 @SaulContract.Rejection(action = "deposit", exception = AccountRejection.class,
                         code = "ZERO", reason = "zero_deposit"),
@@ -224,6 +224,19 @@ final class AccountE2ETest {
     void junitAndPublicVerificationReportTheSameViolation() {
         AccountBinding fixture = new AccountBinding();
         fixture.type = WrongBalance.class;
+        SaulViolation direct = assertThrows(SaulConformanceException.class,
+                () -> SaulVerifier.verify(fixture)).getViolation();
+        SaulViolation junit = assertThrows(SaulConformanceException.class,
+                () -> new SaulExtension().beforeEach(extensionContext(fixture))).getViolation();
+        assertEquals(direct.getKind(), junit.getKind());
+        assertEquals(direct.getAction(), junit.getAction());
+        assertEquals(direct.getFieldPath(), junit.getFieldPath());
+        assertEquals(direct.getExpected(), junit.getExpected());
+        assertEquals(direct.getActual(), junit.getActual());
+        assertEquals(direct.getBestTrace(), junit.getBestTrace());
+    }
+
+    private ExtensionContext extensionContext(Object fixture) {
         ExtensionContext.Store store = (ExtensionContext.Store) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[] { ExtensionContext.Store.class },
                 (proxy, method, args) -> {
@@ -234,7 +247,7 @@ final class AccountE2ETest {
                     Function<Object, Object> compute = (Function<Object, Object>) args[1];
                     return compute.apply(args[0]);
                 });
-        ExtensionContext context = (ExtensionContext) Proxy.newProxyInstance(
+        return (ExtensionContext) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[] { ExtensionContext.class },
                 (proxy, method, args) -> switch (method.getName()) {
                     case "getRequiredTestClass" -> fixture.getClass();
@@ -243,16 +256,54 @@ final class AccountE2ETest {
                     case "getStore" -> store;
                     default -> throw new UnsupportedOperationException(method.getName());
                 });
-        SaulViolation direct = assertThrows(SaulConformanceException.class,
-                () -> SaulVerifier.verify(fixture)).getViolation();
-        SaulViolation junit = assertThrows(SaulConformanceException.class,
-                () -> new SaulExtension().beforeEach(context)).getViolation();
-        assertEquals(direct.getKind(), junit.getKind());
-        assertEquals(direct.getAction(), junit.getAction());
-        assertEquals(direct.getFieldPath(), junit.getFieldPath());
-        assertEquals(direct.getExpected(), junit.getExpected());
-        assertEquals(direct.getActual(), junit.getActual());
-        assertEquals(direct.getBestTrace(), junit.getBestTrace());
+    }
+
+    @Test
+    void listsOptionalTargetsAndSeparatesRequiredCoverageFromDivergence() {
+        SaulCoverageReport complete = SaulVerifier.verifyWithCoverage(new AccountBinding());
+        assertTrue(complete.requirementsMet());
+        assertTrue((Long) complete.getRequirements().get(0).get("count") > 0);
+        assertTrue(complete.getSnapshots() > 0);
+
+        SaulCoverageReport optional = SaulVerifier.verifyWithCoverage(new OptionalCoverage(false));
+        assertTrue(optional.requirementsMet());
+        assertEquals(0, optional.getSnapshots());
+        assertTrue(optional.getTargets().stream().anyMatch(target ->
+                target.get("name").equals("frozen_blocks_withdraw") && target.get("count").equals(0L)));
+
+        RequiredCoverage fixture = new RequiredCoverage(false);
+        SaulCoverageException missing = assertThrows(SaulCoverageException.class,
+                () -> new SaulExtension().beforeEach(extensionContext(fixture)));
+        List<Map<String, Object>> requirements = missing.getReport().getRequirements();
+        assertEquals("unhit", requirements.get(0).get("status"));
+        assertEquals(0L, requirements.get(0).get("count"));
+        assertEquals(LAWS, ((Map<?, ?>) requirements.get(0).get("span")).get("source"));
+        assertEquals("unknown", requirements.get(1).get("status"));
+        assertThrows(UnsupportedOperationException.class, () -> requirements.get(0).clear());
+
+        SaulConformanceException divergence = assertThrows(SaulConformanceException.class,
+                () -> SaulVerifier.verify(new RequiredCoverage(true)));
+        assertEquals(List.of("balance"), divergence.getViolation().getFieldPath());
+    }
+
+    @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 4, maxSteps = 0,
+            rejections = @SaulContract.Rejection(exception = BelowMinimum.class, reason = "below_minimum"))
+    static class OptionalCoverage {
+        private final boolean faulty;
+
+        OptionalCoverage(boolean faulty) { this.faulty = faulty; }
+
+        @SaulSubject
+        AccountService subject(long initial, long min) {
+            return faulty ? new WrongBalance(initial, min) : new AccountService(initial, min);
+        }
+    }
+
+    @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 4, maxSteps = 0,
+            requiredCoverage = { "frozen_blocks_withdraw", "unknown_target" },
+            rejections = @SaulContract.Rejection(exception = BelowMinimum.class, reason = "below_minimum"))
+    static final class RequiredCoverage extends OptionalCoverage {
+        RequiredCoverage(boolean faulty) { super(faulty); }
     }
 
     @Test
