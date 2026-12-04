@@ -4,6 +4,8 @@ import dev.saul4j.generated.ProviderQuotaRouterAdapter;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter.Account;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter.OptionAccount;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter.ResultNatSymbol;
+import dev.saul4j.generated.ProviderQuotaRouterAdapter.Selectors.Actions;
+import dev.saul4j.generated.ProviderQuotaRouterAdapter.Selectors.Fields;
 import dev.saul4j.generated.ProviderQuotaRouterAdapter.Topic;
 import java.math.BigInteger;
 import java.nio.file.Files;
@@ -34,8 +36,10 @@ final class ProviderQuotaRouterTest {
         correct.assertAllStoresClosed();
 
         Fixture reverse = new Fixture(Variant.RESTORE_REVERSE);
+        var removedEntry = Fields.reverse().at(Topic.T1);
         SaulViolation removed = SaulVerifier.assertViolation(reverse, failure ->
-                field(failure, "remove", "reverse", "t1"));
+                Actions.onRemove().test(failure)
+                        && removedEntry.asNone().expects(failure) && removedEntry.asSome().observes(failure));
         SaulViolation raw = SaulVerifier.assertViolation(new Fixture(Variant.RESTORE_REVERSE), failure ->
                 MACHINE.equals(failure.getMachine()) && "remove".equals(failure.getAction())
                         && "field_mismatch".equals(failure.getKind())
@@ -45,6 +49,8 @@ final class ProviderQuotaRouterTest {
         assertEquals(raw.getOriginalEvidence().getVerdict(), removed.getOriginalEvidence().getVerdict());
         assertEquals(raw.getBestEvidence().getVerdict(), removed.getBestEvidence().getVerdict());
         assertEquals(raw.getLocation(), removed.getLocation());
+        assertFalse(Fields.reverse().at(Topic.T2).test(removed.getIdentity()));
+        assertFalse(Fields.primary().at(Topic.T1).test(removed.getIdentity()));
         assertTrue(reverse.writes.stream().anyMatch(event -> event.action().equals("remove") && event.topic() == Topic.T1
                 && event.primary() == null && event.reverse() == Account.FIRST));
         assertTrue(steps(removed.getBestTrace()).size() <= steps(removed.getOriginalTrace()).size());
@@ -53,8 +59,10 @@ final class ProviderQuotaRouterTest {
         reverse.assertAllStoresClosed();
 
         Fixture stale = new Fixture(Variant.LEAVE_PRIMARY);
+        var staleEntry = Fields.primary().at(Topic.T2);
         SaulViolation fallback = SaulVerifier.assertViolation(stale, failure ->
-                field(failure, "fallback", "primary", "t2"));
+                Actions.onFallback().test(failure)
+                        && staleEntry.asNone().expects(failure) && staleEntry.asSome().observes(failure));
         assertTrue(stale.writes.stream().anyMatch(event -> event.action().equals("fallback") && event.topic() == Topic.T2
                 && event.primary() == Account.SECOND && event.reverse() == null && "out_of_quota".equals(event.reason())));
         assertTrue(steps(fallback.getBestTrace()).size() <= steps(fallback.getOriginalTrace()).size());
@@ -96,12 +104,10 @@ final class ProviderQuotaRouterTest {
         assertTrue(Files.readString(witness).contains(EXPIRY));
 
         Fixture stale = new Fixture(Variant.STALE_CACHE);
+        var routedAccount = Fields.primary().at(Topic.T1).asSome().value();
         SaulViolation expiry = expiryRun(stale).withWitness(new SaulWitnessOptions(witness, 0, 0, 0)).assertViolation(failure ->
-                MACHINE.equals(failure.getMachine()) && "route".equals(failure.getAction())
-                        && failure.isKind(SaulViolation.Kind.FIELD_MISMATCH)
-                        && failure.getFieldPath().equals(List.of("primary", "t1", "$args", 0L))
-                        && failure.expectsVariant("second")
-                        && failure.observesVariant("first"));
+                Actions.onRoute().test(failure)
+                        && routedAccount.asSecond().expects(failure) && routedAccount.asFirst().observes(failure));
         assertTrue(steps(expiry.getBestTrace()).size() <= steps(expiry.getOriginalTrace()).size());
         long days = steps(expiry.getBestTrace()).stream().filter(step -> actionName(step).equals("advance_day")).count();
         assertTrue(days >= 7);
@@ -208,13 +214,6 @@ final class ProviderQuotaRouterTest {
 
     static Map<String, Object> environment(String name, Object... args) {
         return Map.of("action", Map.of("name", name, "args", List.of(args)), "environment", true);
-    }
-
-    private static boolean field(SaulViolation.Identity failure, String action, String store, String topic) {
-        return MACHINE.equals(failure.getMachine()) && action.equals(failure.getAction())
-                && failure.isKind(SaulViolation.Kind.FIELD_MISMATCH)
-                && failure.getFieldPath().equals(List.of(store, topic))
-                && failure.expectsVariant("none") && failure.observesVariant("some");
     }
 
     private static List<?> steps(Map<String, Object> trace) { return (List<?>) trace.get("steps"); }

@@ -14,7 +14,8 @@ import javax.lang.model.SourceVersion;
 final class MachineSchema {
     private static final Set<String> RESERVED_TYPES = Set.of("S", "State", "Observation", "InitArgs", "Builder",
             "String", "Object", "Boolean", "Throwable", "BigInteger", "Map", "List", "LinkedHashMap",
-            "Objects", "Collections", "IllegalArgumentException", "SaulTransition", "SaulReplayScope", "SaulTypedMachine");
+            "Objects", "Collections", "IllegalArgumentException", "SaulTransition", "SaulReplayScope", "SaulTypedMachine",
+            "Selectors", "Predicate", "SaulViolation");
     private static final Set<String> RESERVED_WORLD_TYPES = Set.of("Context", "World", "SaulWorldView");
     private static final Set<String> RESERVED_EFFECT_TYPES = Set.of("Effects", "SaulWorldEffects");
     private static final Set<String> RESERVED_MEMBERS = Set.of("build", "builder", "getClass", "toString",
@@ -283,6 +284,7 @@ final class MachineSchema {
                 for (Variant variant : variants) {
                     if (type.isEnum()) {
                         unique(enumNames, variant.javaName, variant.wireName);
+                        unique(variantNames, variant.typeName, variant.wireName);
                     } else {
                         if (variant.typeName.equals(javaName) || variant.typeName.equals(interfaceName)
                                 || reservedType(variant.typeName)) {

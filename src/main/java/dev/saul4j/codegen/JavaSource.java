@@ -6,7 +6,9 @@ import dev.saul4j.codegen.MachineSchema.ValueType;
 import dev.saul4j.codegen.MachineSchema.Variant;
 import dev.saul4j.internal.JsonCodec;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 final class JavaSource {
     private final StringBuilder output = new StringBuilder();
@@ -29,6 +31,7 @@ final class JavaSource {
         java.line("import dev.saul4j.SaulReplayScope;");
         java.line("import dev.saul4j.SaulTransition;");
         java.line("import dev.saul4j.SaulTypedMachine;");
+        java.line("import dev.saul4j.SaulViolation;");
         if (!schema.effects.isEmpty()) java.line("import dev.saul4j.SaulWorldEffects;");
         if (schema.world != null) java.line("import dev.saul4j.SaulWorldView;");
         java.line("import java.math.BigInteger;");
@@ -37,6 +40,7 @@ final class JavaSource {
         java.line("import java.util.List;");
         java.line("import java.util.Map;");
         java.line("import java.util.Objects;");
+        java.line("import java.util.function.Predicate;");
         java.line("");
         java.open("public interface " + schema.interfaceName + "<S> extends SaulTypedMachine<S>");
         if (laws != null) {
@@ -54,6 +58,7 @@ final class JavaSource {
         java.bridges(schema);
         if (schema.world != null) java.context(schema);
         if (!schema.effects.isEmpty()) java.effects(schema.effects);
+        java.selectors(schema);
         java.record("InitArgs", schema.init, "");
         for (Variant action : schema.actions) {
             if (!action.members.isEmpty()) java.record(action.typeName, action.members, "");
@@ -175,6 +180,88 @@ final class JavaSource {
         line("");
     }
 
+    private void selectors(MachineSchema schema) {
+        open("final class Selectors");
+        line("private Selectors() {}");
+        open("public static final class Actions");
+        line("private Actions() {}");
+        for (Variant action : schema.actions) {
+            String name = MachineSchema.identifier(action.wireName, true);
+            open("public static Predicate<SaulViolation.Identity> on" + name + "()");
+            line("return SaulViolation.actionSelector(" + literal(schema.machine) + ", " + literal(action.wireName) + ");");
+            close();
+        }
+        close();
+        if (!schema.effects.isEmpty()) {
+            open("public static final class Effects");
+            line("private Effects() {}");
+            for (Effect effect : schema.effects) {
+                open("public static Predicate<SaulViolation.Identity> " + effect.javaName + "()");
+                line("return SaulViolation.effectSelector(" + literal(schema.machine) + ", " + literal(effect.wireName) + ");");
+                close();
+            }
+            close();
+        }
+        open("public static final class Fields");
+        line("private Fields() {}");
+        Set<ValueType> reachable = new LinkedHashSet<>();
+        for (Member field : schema.state) {
+            selectorMethod("public static", field.javaName, "", field.type,
+                    "SaulViolation.FieldPath.field(" + literal(schema.machine) + ", " + literal(field.wireName) + ")");
+            selectorTypes(field.type, reachable);
+        }
+        close();
+        for (ValueType type : reachable) selectorType(type);
+        close();
+        line("");
+    }
+
+    private static void selectorTypes(ValueType type, Set<ValueType> reachable) {
+        if (type.kind.equals("scalar") || !reachable.add(type)) return;
+        if (type.kind.equals("map")) selectorTypes(type.valueType, reachable);
+        for (Member field : type.fields) selectorTypes(field.type, reachable);
+        for (Variant variant : type.variants) {
+            for (Member member : variant.members) selectorTypes(member.type, reachable);
+        }
+    }
+
+    private void selectorType(ValueType type) {
+        String path = selectorName(type);
+        open("public static final class " + path + " extends SaulViolation.FieldPath");
+        line("private " + path + "(SaulViolation.FieldPath path) { super(path); }");
+        if (type.kind.equals("map")) {
+            selectorMethod("public", "at", adapterName + "." + type.keyType.javaType + " key", type.valueType,
+                    "child(key._wire())");
+        }
+        for (Member field : type.fields) {
+            selectorMethod("public", field.javaName, "", field.type, "child(" + literal(field.wireName) + ")");
+        }
+        for (Variant variant : type.variants) {
+            String variantPath = variant.typeName + "Variant";
+            open("public " + variantPath + " as" + variant.typeName + "()");
+            line("return new " + variantPath + "(this);");
+            close();
+            open("public static final class " + variantPath + " extends SaulViolation.VariantPath");
+            line("private " + variantPath + "(SaulViolation.FieldPath path) { super(path, " + literal(variant.wireName) + "); }");
+            for (int index = 0; index < variant.members.size(); index++) {
+                Member member = variant.members.get(index);
+                selectorMethod("public", member.javaName, "", member.type, "argument(" + index + ")");
+            }
+            close();
+        }
+        close();
+    }
+
+    private void selectorMethod(String access, String name, String parameters, ValueType type, String path) {
+        open(access + " " + selectorName(type) + " " + name + "(" + parameters + ")");
+        line("return " + (type.kind.equals("scalar") ? path : "new " + selectorName(type) + "(" + path + ")") + ";");
+        close();
+    }
+
+    private static String selectorName(ValueType type) {
+        return type.kind.equals("scalar") ? "SaulViolation.FieldPath" : type.nameSuffix + "Path";
+    }
+
     private void record(String name, List<Member> members, String subclass) {
         open("final class " + name + subclass);
         for (Member field : members) line("private final " + typeName(field.type) + " " + field.javaName + ";");
@@ -236,8 +323,11 @@ final class JavaSource {
         } else if (value.isEnum()) {
             open("enum " + value.javaType);
             List<String> constants = new ArrayList<>();
-            for (Variant variant : value.variants) constants.add(variant.javaName);
-            line(String.join(", ", constants));
+            for (Variant variant : value.variants) constants.add(variant.javaName + "(" + literal(variant.wireName) + ")");
+            line(String.join(", ", constants) + ";");
+            line("private final String wire;");
+            line(value.javaType + "(String wire) { this.wire = wire; }");
+            line("private String _wire() { return wire; }");
             close();
             line("");
         } else {

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 /** Immutable evidence from a Java conformance failure. */
 public final class SaulViolation {
@@ -36,6 +37,98 @@ public final class SaulViolation {
 
     /** Shape of the expected or observed evidence in a replay verdict. */
     public enum Category { NULL, INTEGER, BOOLEAN, SYMBOL, VARIANT, RECORD, LIST, TEXT, STATUS, REJECTION_REASON }
+
+    /** Matches the declared action of a violation from a specific machine. */
+    public static Predicate<Identity> actionSelector(String machine, String action) {
+        return failure -> machine.equals(failure.getMachine()) && action.equals(failure.getAction());
+    }
+
+    /** Matches a monitored effect discrepancy for the named operation. */
+    public static Predicate<Identity> effectSelector(String machine, String effect) {
+        FieldPath path = FieldPath.field(machine, "effects").child(effect);
+        return failure -> {
+            switch (failure.getVerdictKind()) {
+                case EFFECT_MISSING:
+                case EFFECT_EXTRA:
+                case EFFECT_ARGUMENTS:
+                case EFFECT_FORBIDDEN:
+                case EFFECT_ORDER:
+                    return path.matchesPath(failure);
+                default:
+                    return false;
+            }
+        };
+    }
+
+    /** Immutable field selector. Generated subclasses supply schema-checked path segments. */
+    public static class FieldPath implements Predicate<Identity> {
+        private final String machine;
+        private final Segment tail;
+
+        private FieldPath(String machine, Segment tail) {
+            this.machine = machine;
+            this.tail = tail;
+        }
+
+        protected FieldPath(FieldPath path) {
+            this(path.machine, path.tail);
+        }
+
+        public static FieldPath field(String machine, String field) {
+            return new FieldPath(machine, new Segment(null, field));
+        }
+
+        protected final FieldPath child(String field) {
+            return new FieldPath(machine, new Segment(tail, field));
+        }
+
+        protected final FieldPath argument(int index) {
+            return new FieldPath(machine, new Segment(new Segment(tail, "$args"), (long) index));
+        }
+
+        @Override public final boolean test(Identity failure) {
+            return failure.isKind(Kind.FIELD_MISMATCH) && matchesPath(failure);
+        }
+
+        private boolean matchesPath(Identity failure) {
+            List<?> wirePath = failure.getFieldPath();
+            if (!machine.equals(failure.getMachine()) || tail.size != wirePath.size()) return false;
+            for (Segment segment = tail; segment != null; segment = segment.parent) {
+                if (!segment.value.equals(wirePath.get(segment.size - 1))) return false;
+            }
+            return true;
+        }
+
+        private static final class Segment {
+            final Segment parent;
+            final Object value;
+            final int size;
+
+            Segment(Segment parent, Object value) {
+                this.parent = parent;
+                this.value = value;
+                this.size = parent == null ? 1 : parent.size + 1;
+            }
+        }
+    }
+
+    /** Matches a constructor at this exact field path on one side of a verdict. */
+    public static class VariantPath extends FieldPath {
+        private final String constructor;
+
+        protected VariantPath(FieldPath path, String constructor) {
+            super(path);
+            this.constructor = constructor;
+        }
+
+        public final boolean expects(Identity failure) {
+            return test(failure) && failure.expectsVariant(constructor);
+        }
+
+        public final boolean observes(Identity failure) {
+            return test(failure) && failure.observesVariant(constructor);
+        }
+    }
 
     private final long seed;
     private final String machine;

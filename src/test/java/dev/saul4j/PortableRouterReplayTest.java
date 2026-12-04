@@ -140,7 +140,12 @@ final class PortableRouterReplayTest {
                 assertEquals(1, ((List<?>) quota.get("effects")).size());
 
                 ok(backend.replayBeginAction(replay, zeroCost));
-                assertEquals("effect_missing", ok(backend.replayFinishAction(replay, unchanged)).get("kind"));
+                Map<String, Object> missing = ok(backend.replayFinishAction(replay, unchanged));
+                assertEquals("effect_missing", missing.get("kind"));
+                SaulViolation.Identity discrepancy = SaulViolation.Identity.fromVerdict(MACHINE, missing, null);
+                assertTrue(ProviderQuotaRouterAdapter.Selectors.Effects.providerQuery().test(discrepancy));
+                assertTrue(ProviderQuotaRouterAdapter.Selectors.Actions.onFallback().test(discrepancy));
+                assertFalse(ProviderQuotaRouterAdapter.Selectors.Actions.onRoute().test(discrepancy));
             }
             assertThrows(IllegalStateException.class, () -> retained.providerQuery(Account.FIRST, Topic.T1));
             assertEquals(3, calls.get());

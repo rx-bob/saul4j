@@ -465,6 +465,47 @@ final class GeneratedAdapterTest {
     }
 
     @Test
+    void selectorSourceRejectsRenamedDeclarationsAndWrongKeyTypeAtJava11(@TempDir Path temp) throws Exception {
+        Path laws = contract("contracts/ProviderQuotaRouter.laws.saul");
+        Path proof = contract("contracts/ProviderQuotaRouter.proof.saul");
+        String machine = "ProviderQuotaRouter";
+        Path generated = ContractGenerator.generate(laws, proof, machine, PACKAGE, temp.resolve("original"));
+        String source = String.join("\n", "import dev.saul4j.SaulViolation;",
+                "import dev.saul4j.generated.ProviderQuotaRouterAdapter.*;",
+                "public class SelectFailure {",
+                "  public boolean matches(SaulViolation.Identity failure) {",
+                "    return Selectors.Actions.onRoute().test(failure) && (Selectors.Effects.providerQuery().test(failure)",
+                "         || Selectors.Fields.primary().at(Topic.T1).asSome().value().asSecond().expects(failure));",
+                "  }", "}");
+        Path use = temp.resolve("SelectFailure.java");
+        Files.writeString(use, source);
+        Compilation valid = compile(generated, use, temp.resolve("valid"));
+        assertEquals(0, valid.status, valid.output);
+
+        Files.writeString(use, source.replace("Topic.T1", "Account.FIRST"));
+        Compilation invalid = compile(generated, use, temp.resolve("wrong-key"));
+        assertNotEquals(0, invalid.status);
+        assertTrue(invalid.output.contains("Account") && invalid.output.contains("Topic"), invalid.output);
+
+        Path changedLaws = temp.resolve(laws.getFileName());
+        Path changedProof = temp.resolve(proof.getFileName());
+        Files.writeString(changedLaws, renameRouterDeclarations(Files.readString(laws)));
+        Files.writeString(changedProof, renameRouterDeclarations(Files.readString(proof)));
+        Path renamed = ContractGenerator.generate(changedLaws, changedProof, machine, PACKAGE, temp.resolve("renamed"));
+        Files.writeString(use, source);
+        Compilation stale = compile(renamed, use, temp.resolve("stale"));
+        assertNotEquals(0, stale.status);
+        for (String name : List.of("onRoute", "providerQuery", "primary", "T1")) {
+            assertTrue(stale.output.contains(name), stale.output);
+        }
+    }
+
+    private static String renameRouterDeclarations(String source) {
+        return source.replaceAll("\\broute\\b", "choose_route").replaceAll("\\bprimary\\b", "main_store")
+                .replaceAll("\\bt1\\b", "topic_one").replace("provider_query", "fetch_provider");
+    }
+
+    @Test
     void compilesGeneratedRecursiveGenericValuesAtJava11(@TempDir Path temp) throws Exception {
         Path laws = temp.resolve("TreeStore.laws.saul");
         Path proof = temp.resolve("TreeStore.proof.saul");
@@ -480,6 +521,9 @@ final class GeneratedAdapterTest {
         Path use = temp.resolve("ConstructTree.java");
         Files.writeString(use, String.join("\n", "import java.math.BigInteger;",
                 "import dev.saul4j.generated.TreeStoreAdapter.*;", "public class ConstructTree {",
+                "  public boolean matches(dev.saul4j.SaulViolation.Identity failure) {",
+                "    return Selectors.Fields.root().asBranch().left().asBranch().right().asLeaf().value().test(failure);",
+                "  }",
                 "  public InitArgs args() {",
                 "    TreeNat leaf = TreeNat.Leaf.builder().value(BigInteger.ONE).build();",
                 "    TreeNat tree = TreeNat.Branch.builder().left(leaf).right(leaf).build();",
