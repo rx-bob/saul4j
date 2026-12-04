@@ -325,8 +325,7 @@ final class ProviderQuotaRouterTest {
         }
 
         private static OptionAccount option(Account account) {
-            return account == null ? OptionAccount.None.builder().build()
-                    : OptionAccount.Some.builder().value(account).build();
+            return OptionAccount.ofNullable(account);
         }
 
         void assertAllStoresClosed() {
@@ -462,8 +461,8 @@ final class ProviderQuotaRouterTest {
 
         Query query(Account account, Topic topic) {
             ResultNatSymbol result = effects.providerQuery(account, topic);
-            if (result instanceof ResultNatSymbol.Ok ok) return new Query(ok.value().intValueExact(), null);
-            return new Query(0, ((ResultNatSymbol.Err) result).error());
+            if (result.isOk()) return new Query(result.okValue().intValueExact(), null);
+            return new Query(0, result.errValue());
         }
     }
 

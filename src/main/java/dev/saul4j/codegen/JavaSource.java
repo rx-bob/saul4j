@@ -238,10 +238,48 @@ final class JavaSource {
             line("");
         } else {
             open("interface " + value.javaType);
+            if ("Option".equals(value.prelude)) optionHelpers(value);
+            if ("Result".equals(value.prelude)) resultHelpers(value);
             for (Variant variant : value.variants) record(variant.typeName, variant.members, " implements " + value.javaType);
             close();
             line("");
         }
+    }
+
+    private void optionHelpers(ValueType option) {
+        String name = option.javaType;
+        String element = typeName(option.typeArguments.get(0));
+        line("static " + name + " some(" + element + " value) { return Some.builder().value(value).build(); }");
+        line("static " + name + " none() { return None.builder().build(); }");
+        line("static " + name + " ofNullable(" + element + " value) { return value == null ? none() : some(value); }");
+        open("static " + name + " fromOptional(java.util.Optional<? extends " + element + "> value)");
+        line("return ofNullable(value.orElse(null));");
+        close();
+        open("default java.util.Optional<" + element + "> toOptional()");
+        line("if (this instanceof Some) return java.util.Optional.of(((Some) this).value());");
+        line("if (this instanceof None) return java.util.Optional.empty();");
+        line("throw new IllegalArgumentException(\"Unsupported " + name + " variant \" + this);");
+        close();
+        line("");
+    }
+
+    private void resultHelpers(ValueType result) {
+        String name = result.javaType;
+        String success = typeName(result.typeArguments.get(0));
+        String failure = typeName(result.typeArguments.get(1));
+        line("static " + name + " ok(" + success + " value) { return Ok.builder().value(value).build(); }");
+        line("static " + name + " err(" + failure + " error) { return Err.builder().error(error).build(); }");
+        line("default boolean isOk() { return this instanceof Ok; }");
+        line("default boolean isErr() { return this instanceof Err; }");
+        open("default " + success + " okValue()");
+        line("if (!(this instanceof Ok)) throw new IllegalStateException(\"Expected " + name + ".ok\");");
+        line("return ((Ok) this).value();");
+        close();
+        open("default " + failure + " errValue()");
+        line("if (!(this instanceof Err)) throw new IllegalStateException(\"Expected " + name + ".err\");");
+        line("return ((Err) this).error();");
+        close();
+        line("");
     }
 
     private void codec(ValueType value) {

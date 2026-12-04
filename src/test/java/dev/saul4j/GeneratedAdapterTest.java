@@ -264,6 +264,101 @@ final class GeneratedAdapterTest {
     }
 
     @Test
+    void preludeHelpersPreserveVariantsAndPortableValuesAtJava11(@TempDir Path temp) throws Exception {
+        Path laws = temp.resolve("Values.saul");
+        Files.writeString(laws, """
+                type OwnOption
+                  none
+                  some(value: Nat)
+                  unavailable
+                end
+                machine Values
+                  field nested: Option(Option(Nat))
+                  field reply: Result(Nat, Symbol)
+                  field own: OwnOption
+                  init()
+                  action replace(nested: Option(Option(Nat)), reply: Result(Nat, Symbol), own: OwnOption)
+                end
+                implement Values
+                  def init() : StepResult(Values)
+                    StepResult.accepted(Values.new(nested: Option.some(Option.none), reply: Result.ok(0), own: OwnOption.unavailable))
+                  end
+                  on replace(nested: Option(Option(Nat)), reply: Result(Nat, Symbol), own: OwnOption) do
+                    self.with(nested: nested, reply: reply, own: own)
+                  end
+                end
+                """);
+        Path adapter = ContractGenerator.generate(laws, null, "Values", PACKAGE, temp.resolve("generated"));
+        Path use = temp.resolve("UseValues.java");
+        Files.writeString(use, """
+                import dev.saul4j.generated.ValuesAdapter;
+                import dev.saul4j.SaulReplayScope;
+                import dev.saul4j.SaulTransition;
+                import java.math.BigInteger;
+                import java.util.List;
+                import java.util.Map;
+                import java.util.Optional;
+                public class UseValues implements ValuesAdapter<ValuesAdapter.State> {
+                    public SaulTransition<State> initialize(InitArgs args, SaulReplayScope scope) {
+                        return SaulTransition.accepted(State.builder().nested(OptionOptionNat.some(OptionNat.none()))
+                            .reply(ResultNatSymbol.ok(BigInteger.ZERO)).own(OwnOption.None.builder().build()).build());
+                    }
+                    public SaulTransition<State> replace(State state, ReplaceArgs args) {
+                        return SaulTransition.accepted(State.builder().nested(args.nested()).reply(args.reply())
+                            .own(args.own()).build());
+                    }
+                    public Observation observe(State state) { return state; }
+                    public static void verify() throws Throwable {
+                        UseValues adapter = new UseValues();
+                        OptionNat nested = OptionNat.fromOptional(Optional.empty());
+                        if (!nested.equals(OptionNat.None.builder().build())) throw new AssertionError();
+                        if (!OptionNat.fromOptional(Optional.of(BigInteger.ONE)).toOptional()
+                                .equals(Optional.of(BigInteger.ONE))) throw new AssertionError();
+                        if (!OptionNat.ofNullable(null).toOptional().isEmpty()) throw new AssertionError();
+                        if (OptionOptionNat.some(nested).equals(OptionOptionNat.none())) throw new AssertionError();
+                        if (!OptionOptionNat.some(nested).toOptional().isPresent()) throw new AssertionError();
+                        ResultNatSymbol ok = ResultNatSymbol.ok(BigInteger.ZERO);
+                        ResultNatSymbol err = ResultNatSymbol.err("invalid");
+                        if (!ok.isOk() || ok.isErr() || !ok.okValue().equals(BigInteger.ZERO)) throw new AssertionError();
+                        if (!err.isErr() || err.isOk() || !err.errValue().equals("invalid")) throw new AssertionError();
+                        try { ok.errValue(); throw new AssertionError(); }
+                        catch (IllegalStateException expected) {
+                            if (!expected.getMessage().contains(".err")) throw new AssertionError(expected);
+                        }
+                        try { err.okValue(); throw new AssertionError(); }
+                        catch (IllegalStateException expected) {
+                            if (!expected.getMessage().contains(".ok")) throw new AssertionError(expected);
+                        }
+                        for (ResultNatSymbol result : List.of(ok, err)) {
+                            for (OptionOptionNat option : List.of(OptionOptionNat.none(), OptionOptionNat.some(nested))) {
+                                State state = State.builder().nested(option).reply(result)
+                                    .own(OwnOption.Some.builder().value(BigInteger.ONE).build()).build();
+                                Map<String, Object> portable = adapter.snapshot(state);
+                                State decoded = adapter.invokeAction(state, "replace",
+                                    List.of(portable.get("nested"), portable.get("reply"), portable.get("own"))).getSubject();
+                                if (!state.equals(decoded)) throw new AssertionError(portable);
+                            }
+                        }
+                    }
+                }
+                """);
+        Path classes = temp.resolve("classes");
+        Compilation valid = compile(adapter, use, classes);
+        assertEquals(0, valid.status, valid.output);
+        try (java.net.URLClassLoader loader = new java.net.URLClassLoader(
+                new java.net.URL[]{classes.toUri().toURL()}, getClass().getClassLoader())) {
+            loader.loadClass("UseValues").getMethod("verify").invoke(null);
+        }
+        Files.writeString(use, """
+                import dev.saul4j.generated.ValuesAdapter.OwnOption;
+                public class UseValues { OwnOption value = OwnOption.none(); }
+                """);
+        Compilation ordinary = compile(adapter, use, temp.resolve("ordinary"));
+        assertNotEquals(0, ordinary.status);
+        assertTrue(ordinary.output.contains("none"), ordinary.output);
+    }
+
+    @Test
     void compilesGeneratedRecursiveGenericValuesAtJava11(@TempDir Path temp) throws Exception {
         Path laws = temp.resolve("TreeStore.laws.saul");
         Path proof = temp.resolve("TreeStore.proof.saul");

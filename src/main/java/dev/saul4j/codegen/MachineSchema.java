@@ -245,6 +245,14 @@ final class MachineSchema {
             }
             registerName(javaName, sourceName);
             ValueType type = new ValueType(sourceName, javaName, javaName, kind);
+            if (kind.equals("sum") && node.containsKey("prelude")) {
+                String prelude = text(node.get("prelude"));
+                if ((prelude.equals("Option") && arguments.size() == 1)
+                        || (prelude.equals("Result") && arguments.size() == 2)) {
+                    type.prelude = prelude;
+                    type.typeArguments = arguments;
+                }
+            }
             types.put(key, type);
 
             active.add(id);
@@ -329,6 +337,8 @@ final class MachineSchema {
         final String nameSuffix;
         final String kind;
         String scalarName;
+        String prelude;
+        List<ValueType> typeArguments = List.of();
         BigInteger lower;
         BigInteger upper;
         ValueType keyType;
