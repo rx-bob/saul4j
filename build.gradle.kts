@@ -29,6 +29,12 @@ tasks.named<JavaCompile>("compileTestJava") {
 }
 
 val libsaul = file(providers.gradleProperty("libsaulDir").getOrElse("../libsaul"))
+tasks.processTestResources {
+    from(libsaul.resolve("tests/fixtures")) {
+        include("ProviderQuotaRouter.laws.saul", "ProviderQuotaRouter.proof.saul")
+        into("contracts")
+    }
+}
 val nativeDir = layout.buildDirectory.dir("native")
 val nativeJniName = System.mapLibraryName("saul4j_jni")
 val nativeSaulName = System.mapLibraryName("saul")
