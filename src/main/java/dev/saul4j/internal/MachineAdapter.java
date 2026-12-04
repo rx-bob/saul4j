@@ -4,6 +4,7 @@ import dev.saul4j.SaulAction;
 import dev.saul4j.SaulContract;
 import dev.saul4j.SaulField;
 import dev.saul4j.SaulInit;
+import dev.saul4j.SaulReplayScope;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -13,6 +14,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -62,11 +64,15 @@ public final class MachineAdapter {
 
     /** Invokes @SaulInit factory/constructor or the public no-arg constructor. */
     public StepResult initialize(List<?> initArgs) throws Throwable {
+        return initialize(initArgs, null);
+    }
+
+    StepResult initialize(List<?> initArgs, SaulReplayScope scope) throws Throwable {
         List<?> args = initArgs == null ? Collections.emptyList() : initArgs;
-        Object[] converted = convertArguments(args, init.parameterTypes);
+        Object[] converted = init.arguments(args, scope);
         final Object value;
         try {
-            value = init.invoke(converted);
+            value = init.handle.invokeWithArguments(converted);
         } catch (Throwable failure) {
             if (isRejected(failure)) return StepResult.rejected(reason(failure), failure);
             throw failure;
@@ -333,9 +339,25 @@ public final class MachineAdapter {
     @SuppressWarnings({"unchecked", "rawtypes"}) private static Class<? extends Throwable>[] emptyTypes() { return new Class[0]; }
 
     private static final class InitCall {
-        final MethodHandle handle; final Class<?>[] parameterTypes;
-        InitCall(MethodHandle handle, Class<?>[] parameterTypes) { this.handle = handle; this.parameterTypes = parameterTypes.clone(); }
-        Object invoke(Object[] args) throws Throwable { return handle.invokeWithArguments(args); }
+        final MethodHandle handle;
+        final Class<?>[] parameterTypes;
+        final boolean scoped;
+
+        InitCall(MethodHandle handle, Class<?>[] parameterTypes) {
+            this.handle = handle;
+            int count = parameterTypes.length;
+            scoped = count > 0 && parameterTypes[count - 1] == SaulReplayScope.class;
+            this.parameterTypes = Arrays.copyOf(parameterTypes, scoped ? count - 1 : count);
+        }
+
+        Object[] arguments(List<?> args, SaulReplayScope scope) {
+            Object[] converted = convertArguments(args, parameterTypes);
+            if (!scoped) return converted;
+            if (scope == null) throw new IllegalStateException("Scoped subject construction requires a Saul replay");
+            Object[] withScope = Arrays.copyOf(converted, converted.length + 1);
+            withScope[converted.length] = scope;
+            return withScope;
+        }
     }
     private static final class FactoryBinding {
         final Class<?> subjectType; final InitCall init; final Class<?> fixtureType;

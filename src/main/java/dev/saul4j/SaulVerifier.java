@@ -1,0 +1,84 @@
+package dev.saul4j;
+
+import dev.saul4j.internal.ConformanceRunner;
+import dev.saul4j.internal.MachineAdapter;
+import dev.saul4j.internal.NativeLoader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Objects;
+
+/** Runs an annotated Saul contract from an ordinary Java test. */
+public final class SaulVerifier {
+    private SaulVerifier() {}
+
+    /** Verifies the contract using the annotated fixture and its subject binding. */
+    public static void verify(Object fixture) {
+        Objects.requireNonNull(fixture, "fixture");
+        verify(fixture.getClass(), fixture);
+    }
+
+    /** Verifies a contract with a class-based subject binding. */
+    public static void verify(Class<?> fixtureType) {
+        verify(Objects.requireNonNull(fixtureType, "fixtureType"), null);
+    }
+
+    private static void verify(Class<?> fixture, Object instance) {
+        SaulContract contract = fixture.getAnnotation(SaulContract.class);
+        if (contract == null) {
+            throw new SaulVerificationException("Missing @SaulContract on " + fixture.getName());
+        }
+        if (contract.laws().isEmpty() || contract.machine().isEmpty()) {
+            throw new SaulVerificationException("@SaulContract requires a laws source and machine name");
+        }
+        byte[] laws = load(fixture, contract.laws());
+        String proofName = contract.proof().isEmpty() ? null : contract.proof();
+        byte[] proof = proofName == null ? null : load(fixture, proofName);
+        MachineAdapter adapter;
+        if (hasFactory(fixture)) {
+            if (instance == null) {
+                throw new SaulVerificationException("A @SaulSubject factory requires a fixture instance");
+            }
+            adapter = new MachineAdapter(instance);
+        } else {
+            adapter = new MachineAdapter(subjectClass(fixture), contract.rejectedExceptions());
+        }
+        new ConformanceRunner(NativeLoader.load(), adapter).verify(contract.laws(), laws, proofName, proof,
+                contract.machine(), contract.seed(), contract.traces(), contract.maxSteps());
+    }
+
+    private static boolean hasFactory(Class<?> type) {
+        for (Class<?> cursor = type; cursor != null; cursor = cursor.getSuperclass()) {
+            for (Method method : cursor.getDeclaredMethods()) {
+                if (method.isAnnotationPresent(SaulSubject.class)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static Class<?> subjectClass(Class<?> fixture) {
+        if (fixture.isAnnotationPresent(SaulSubject.class)) return fixture;
+        Class<?> subject = null;
+        for (Class<?> member : fixture.getDeclaredClasses()) {
+            if (member.isAnnotationPresent(SaulSubject.class)) {
+                if (subject != null) throw new SaulVerificationException("Multiple @SaulSubject classes in " + fixture.getName());
+                subject = member;
+            }
+        }
+        if (subject == null) throw new SaulVerificationException("Missing @SaulSubject factory or class in " + fixture.getName());
+        return subject;
+    }
+
+    private static byte[] load(Class<?> fixture, String name) {
+        String absoluteResource = name.startsWith("/") ? name : "/" + name;
+        try (InputStream resource = fixture.getResourceAsStream(absoluteResource)) {
+            return resource == null ? Files.readAllBytes(Path.of(name)) : resource.readAllBytes();
+        } catch (IOException failure) {
+            SaulVerificationException error = new SaulVerificationException("Cannot load Saul source " + name);
+            error.initCause(failure);
+            throw error;
+        }
+    }
+}

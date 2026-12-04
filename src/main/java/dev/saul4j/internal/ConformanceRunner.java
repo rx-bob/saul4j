@@ -1,7 +1,9 @@
 package dev.saul4j.internal;
 
 import dev.saul4j.SaulConformanceException;
+import dev.saul4j.SaulReplayScope;
 import dev.saul4j.SaulVerificationException;
+import dev.saul4j.SaulViolation;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -36,18 +38,23 @@ public final class ConformanceRunner {
                 Map<String, Object> trace = object(value);
                 Divergence failure = replay(bundle, machineName, trace);
                 if (failure != null) {
-                    throw shrink(bundle, machineName, trace, failure);
+                    throw shrink(bundle, machine, machineName, seed, trace, failure);
                 }
             }
+        } catch (ReplayCleanupFailure cleanupFailure) {
+            SaulVerificationException error = new SaulVerificationException("Saul replay cleanup failed");
+            error.initCause(cleanupFailure.getCause());
+            throw error;
         } finally {
             backend.bundleFree(bundle);
         }
     }
 
-    private SaulConformanceException shrink(long bundle, byte[] machine, Map<String, Object> trace,
-                                            Divergence failure) {
+    private SaulConformanceException shrink(long bundle, String machine, byte[] machineName, long seed,
+                                            Map<String, Object> trace, Divergence failure) {
         Map<String, Object> best = trace;
-        long shrinker = backend.shrinkerStart(bundle, machine, JsonCodec.write(trace));
+        long shrinker = failure.getSuppressed().length == 0
+                ? backend.shrinkerStart(bundle, machineName, JsonCodec.write(trace)) : 0;
         if (shrinker != 0) {
             try {
                 for (;;) {
@@ -55,38 +62,66 @@ public final class ConformanceRunner {
                     if (proposal.length == 0) break;
                     Map<String, Object> proposalTrace = object(JsonCodec.parse(proposal));
                     if (proposalTrace.containsKey("error")) break;
-                    Divergence candidate = replay(bundle, machine, proposalTrace);
+                    Divergence candidate = replayCandidate(bundle, machineName, proposalTrace);
                     backend.shrinkerReport(shrinker, candidate != null);
                 }
                 Map<String, Object> candidate = object(JsonCodec.parse(backend.shrinkerBest(shrinker)));
-                Divergence shrunk = candidate.containsKey("error") ? null : replay(bundle, machine, candidate);
+                Divergence shrunk = candidate.containsKey("error") ? null : replayCandidate(bundle, machineName, candidate);
                 if (shrunk != null) {
                     best = candidate;
                     failure = shrunk;
                 }
+            } catch (ReplayCleanupFailure cleanupFailure) {
+                failure.addSuppressed(cleanupFailure.getCause());
+                for (Throwable extra : cleanupFailure.getSuppressed()) failure.addSuppressed(extra);
             } finally {
                 backend.shrinkerFree(shrinker);
             }
         }
-        return new SaulConformanceException(
+        SaulViolation violation = new SaulViolation(seed, machine, failure.location, trace, best, failure.verdict);
+        SaulConformanceException error = new SaulConformanceException(
                 "Java conformance diverged at " + failure.location
                 + "\nTrace: " + JsonCodec.writeString(best)
                 + "\nExpected: " + JsonCodec.writeString(failure.verdict.get("expected"))
                 + "\nActual: " + JsonCodec.writeString(failure.verdict.get("actual"))
-                + "\nVerdict: " + JsonCodec.writeString(failure.verdict), failure.cause);
+                + "\nVerdict: " + JsonCodec.writeString(failure.verdict), failure.getCause(), violation);
+        for (Throwable cleanupFailure : failure.getSuppressed()) error.addSuppressed(cleanupFailure);
+        return error;
+    }
+
+    private Divergence replayCandidate(long bundle, byte[] machine, Map<String, Object> trace) {
+        Divergence candidate = replay(bundle, machine, trace);
+        if (candidate != null && candidate.getSuppressed().length > 0) {
+            Throwable[] failures = candidate.getSuppressed();
+            ReplayCleanupFailure cleanup = new ReplayCleanupFailure(failures[0]);
+            for (int i = 1; i < failures.length; ++i) cleanup.addSuppressed(failures[i]);
+            throw cleanup;
+        }
+        return candidate;
     }
 
     private Divergence replay(long bundle, byte[] machine, Map<String, Object> trace) {
         long replay = backend.replayStart(bundle, machine);
         if (replay == 0) throw new SaulVerificationException("libsaul could not start a replay session");
-        try {
-            return replayTrace(replay, trace);
-        } finally {
-            backend.replayFree(replay);
+        boolean replayCompleted = false;
+        try (AutoCloseable session = () -> backend.replayFree(replay);
+             SaulReplayScope scope = new SaulReplayScope()) {
+            Divergence failure = replayTrace(replay, trace, scope);
+            replayCompleted = true;
+            if (failure != null) throw failure;
+            return null;
+        } catch (Divergence failure) {
+            return failure;
+        } catch (Throwable failure) {
+            if (!replayCompleted) {
+                if (failure instanceof RuntimeException) throw (RuntimeException) failure;
+                if (failure instanceof Error) throw (Error) failure;
+            }
+            throw new ReplayCleanupFailure(failure);
         }
     }
 
-    private Divergence replayTrace(long replay, Map<String, Object> trace) {
+    private Divergence replayTrace(long replay, Map<String, Object> trace, SaulReplayScope scope) {
         List<?> args = array(trace.get("init_args"));
         Map<String, Object> started = replayResponse("begin init",
                 backend.replayBeginInit(replay, JsonCodec.write(args)));
@@ -97,7 +132,7 @@ public final class ConformanceRunner {
         MachineAdapter.StepResult actual;
         byte[] observation;
         try {
-            actual = adapter.initialize(args);
+            actual = adapter.initialize(args, scope);
             observation = adapter.observation(actual, fields);
         } catch (Throwable crash) {
             return finishInit(replay, JsonCodec.write(Map.of("status", "host_crash")), crash);
@@ -188,15 +223,23 @@ public final class ConformanceRunner {
         return value == null ? null : value.getBytes(StandardCharsets.UTF_8);
     }
 
-    private static final class Divergence {
+    private static final class ReplayCleanupFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        ReplayCleanupFailure(Throwable cause) {
+            super(cause);
+        }
+    }
+
+    private static final class Divergence extends Exception {
+        private static final long serialVersionUID = 1L;
         final String location;
         final Map<String, Object> verdict;
-        final Throwable cause;
 
         Divergence(String location, Map<String, Object> verdict, Throwable cause) {
+            super(null, cause, true, false);
             this.location = location;
             this.verdict = verdict;
-            this.cause = cause;
         }
     }
 }
