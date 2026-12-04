@@ -25,6 +25,7 @@ final class JavaSource {
         java.line("import dev.saul4j.SaulTransition;");
         java.line("import dev.saul4j.SaulTypedMachine;");
         java.line("import java.math.BigInteger;");
+        java.line("import java.util.Collections;");
         java.line("import java.util.LinkedHashMap;");
         java.line("import java.util.List;");
         java.line("import java.util.Map;");
@@ -97,8 +98,9 @@ final class JavaSource {
         if (!members.isEmpty()) line("");
         open("private " + name + "(Builder builder)");
         for (Member field : members) {
-            line("this." + field.javaName + " = Objects.requireNonNull(builder." + field.javaName
-                    + ", " + literal(field.wireName) + ");");
+            String value = "Objects.requireNonNull(builder." + field.javaName + ", " + literal(field.wireName) + ")";
+            if ("map".equals(field.type.kind)) value = "Map.copyOf(" + value + ")";
+            line("this." + field.javaName + " = " + value + ";");
         }
         close();
         line("");
@@ -141,6 +143,7 @@ final class JavaSource {
     }
 
     private void value(ValueType value) {
+        if (value.kind.equals("map")) return;
         if (value.kind.equals("record")) {
             record(value.javaType, value.fields, "");
         } else if (value.isEnum()) {
@@ -159,6 +162,10 @@ final class JavaSource {
     }
 
     private void codec(ValueType value) {
+        if (value.kind.equals("map")) {
+            mapCodec(value);
+            return;
+        }
         open("private static " + value.javaType + " _read" + value.javaType + "(Object input)");
         line("Map<?, ?> value = _object(input);");
         if (value.kind.equals("record")) {
@@ -204,6 +211,32 @@ final class JavaSource {
         line("");
     }
 
+    private void mapCodec(ValueType map) {
+        open("private static " + typeName(map) + " _read" + map.javaType + "(Object input)");
+        line("Map<?, ?> raw = _object(input);");
+        line("_requireMapSize(raw, " + map.keyType.variants.size() + ");");
+        line(typeName(map) + " entries = new LinkedHashMap<>();");
+        for (Variant key : map.keyType.variants) {
+            String name = literal(key.wireName);
+            String member = "_requireMapEntry(raw, " + name + ")";
+            line("entries.put(" + map.keyType.javaType + "." + key.javaName + ", " + read(map.valueType, member) + ");");
+        }
+        line("return Collections.unmodifiableMap(entries);");
+        close();
+        line("");
+        open("private static Object _write" + map.javaType + "(" + typeName(map) + " value)");
+        line("_requireMapSize(value, " + map.keyType.variants.size() + ");");
+        line("Map<String, Object> entries = new LinkedHashMap<>();");
+        for (Variant key : map.keyType.variants) {
+            String name = literal(key.wireName);
+            String member = "_requireMapEntry(value, " + map.keyType.javaType + "." + key.javaName + ")";
+            line("entries.put(" + name + ", " + write(map.valueType, member) + ");");
+        }
+        line("return SaulTypedMachine.orderedWireObject(entries);");
+        close();
+        line("");
+    }
+
     private void helpers() {
         open("private static Map<?, ?> _object(Object value)");
         line("if (!(value instanceof Map<?, ?>)) throw new IllegalArgumentException(\"Expected an object\");");
@@ -218,6 +251,16 @@ final class JavaSource {
         line("");
         open("private static void _requireArgs(List<?> values, int count)");
         line("if (values == null || values.size() != count) throw new IllegalArgumentException(\"Expected \" + count + \" arguments\");");
+        close();
+        line("");
+        open("private static void _requireMapSize(Map<?, ?> values, int count)");
+        line("if (values == null || values.size() != count) throw new IllegalArgumentException(\"Expected all \" + count + \" map keys\");");
+        close();
+        line("");
+        open("private static <V> V _requireMapEntry(Map<?, V> values, Object key)");
+        line("V value = values.get(key);");
+        line("if (value == null) throw new IllegalArgumentException(\"Missing map key \" + key);");
+        line("return value;");
         close();
     }
 
@@ -254,6 +297,7 @@ final class JavaSource {
     }
 
     private String typeName(ValueType value) {
+        if (value.kind.equals("map")) return "Map<" + typeName(value.keyType) + ", " + typeName(value.valueType) + ">";
         return value.kind.equals("scalar") ? value.javaType : adapterName + "." + value.javaType;
     }
 

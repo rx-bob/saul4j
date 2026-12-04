@@ -12,7 +12,7 @@ import javax.lang.model.SourceVersion;
 final class MachineSchema {
     private static final Set<String> RESERVED_TYPES = Set.of("S", "State", "Observation", "InitArgs", "Builder",
             "String", "Object", "Boolean", "Throwable", "BigInteger", "Map", "List", "LinkedHashMap",
-            "Objects", "IllegalArgumentException", "SaulTransition", "SaulReplayScope", "SaulTypedMachine");
+            "Objects", "Collections", "IllegalArgumentException", "SaulTransition", "SaulReplayScope", "SaulTypedMachine");
     private static final Set<String> RESERVED_MEMBERS = Set.of("build", "builder", "getClass", "toString",
             "hashCode", "equals", "clone", "finalize", "wait", "notify", "notifyAll");
     private static final Set<String> RESERVED_ACTIONS = Set.of("initialize", "observe", "machineName",
@@ -135,6 +135,9 @@ final class MachineSchema {
                     List<ValueType> arguments = new ArrayList<>();
                     for (Object arg : array(node.get("type_arguments"))) arguments.add(resolve(integer(arg), locals));
                     return declaration(integer(node.get("declaration")), List.copyOf(arguments));
+                case "map":
+                    return map(resolve(integer(node.get("key_type")), locals),
+                            resolve(integer(node.get("value_type")), locals));
                 case "parameter":
                     List<ValueType> parameters = locals.get(integer(node.get("declaration")));
                     int index = integer(node.get("index"));
@@ -145,6 +148,21 @@ final class MachineSchema {
                 default:
                     throw new IllegalArgumentException("unsupported type kind " + node.get("kind"));
             }
+        }
+
+        ValueType map(ValueType key, ValueType value) {
+            if (!key.isEnum()) throw new IllegalArgumentException("map key " + key.sourceName + " must be a payload-free sum");
+            List<?> signature = List.of("map", key.sourceName, value.sourceName);
+            ValueType existing = types.get(signature);
+            if (existing != null) return existing;
+            String name = "Map" + key.nameSuffix + value.nameSuffix;
+            String source = "Map(" + key.sourceName + ", " + value.sourceName + ")";
+            registerName(name, source);
+            ValueType type = new ValueType(source, name, name, "map");
+            type.keyType = key;
+            type.valueType = value;
+            types.put(signature, type);
+            return type;
         }
 
         ValueType declaration(int id, List<ValueType> arguments) {
@@ -247,6 +265,8 @@ final class MachineSchema {
         final String javaType;
         final String nameSuffix;
         final String kind;
+        ValueType keyType;
+        ValueType valueType;
         List<Member> fields = List.of();
         List<Variant> variants = List.of();
 

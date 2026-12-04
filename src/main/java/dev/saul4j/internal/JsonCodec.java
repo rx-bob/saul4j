@@ -3,11 +3,12 @@ package dev.saul4j.internal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
-/** Small dependency-free JSON codec. Objects use sorted keys for canonical output. */
+/** Small dependency-free JSON codec. Objects use sorted keys unless the contract defines a key order. */
 public final class JsonCodec {
     private JsonCodec() {}
 
@@ -31,6 +32,19 @@ public final class JsonCodec {
         return out.toString();
     }
 
+    /** Marks a map whose contract defines a canonical key order. */
+    public static Map<String, Object> orderedObject(Map<String, Object> fields) {
+        return new OrderedObject(fields);
+    }
+
+    private static final class OrderedObject extends LinkedHashMap<String, Object> {
+        private static final long serialVersionUID = 1L;
+
+        OrderedObject(Map<String, Object> fields) {
+            super(fields);
+        }
+    }
+
     private static void append(StringBuilder out, Object value) {
         if (value == null) { out.append("null"); return; }
         if (value instanceof Boolean) { out.append(value); return; }
@@ -41,14 +55,14 @@ public final class JsonCodec {
         }
         if (value instanceof Map<?, ?>) {
             Map<?, ?> map = (Map<?, ?>) value;
-            TreeMap<String, Object> sorted = new TreeMap<String, Object>();
+            Map<String, Object> ordered = value instanceof OrderedObject ? new LinkedHashMap<>() : new TreeMap<>();
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 if (!(entry.getKey() instanceof String)) throw new IllegalArgumentException("JSON object key must be a string");
-                sorted.put((String) entry.getKey(), entry.getValue());
+                ordered.put((String) entry.getKey(), entry.getValue());
             }
             out.append('{');
             boolean first = true;
-            for (Map.Entry<String, Object> entry : sorted.entrySet()) {
+            for (Map.Entry<String, Object> entry : ordered.entrySet()) {
                 if (!first) out.append(',');
                 first = false;
                 quote(out, entry.getKey()); out.append(':'); append(out, entry.getValue());
