@@ -1,13 +1,16 @@
 package dev.saul4j;
 
+import dev.saul4j.junit.SaulExtension;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /** Declares a .saul contract and domain exceptions that represent rejection. */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.TYPE)
+@ExtendWith(SaulExtension.class)
 public @interface SaulContract {
     String laws() default "";
     String proof() default "";
