@@ -33,6 +33,7 @@ final class PanamaBackend implements NativeBackend {
         static final MethodHandle COVERED_REPLAY_START = bind("replay_start_covered",
                 FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
         static final MethodHandle COVERAGE_REPORT = result("coverage_report_required", ValueLayout.ADDRESS, BYTES);
+        static final MethodHandle COVERAGE_SEARCH = result("coverage_search", ValueLayout.ADDRESS, BYTES);
         static final MethodHandle COVERAGE_FREE = bind("coverage_free", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
         static final MethodHandle BEGIN_INIT = result("replay_begin_init", ValueLayout.ADDRESS, BYTES);
         static final MethodHandle FINISH_INIT = result("replay_finish_init", ValueLayout.ADDRESS, BYTES);
@@ -163,6 +164,10 @@ final class PanamaBackend implements NativeBackend {
 
     @Override public byte[] coverageReportRequired(long coverage, byte[] required) {
         return replayCall(Functions.COVERAGE_REPORT, coverage, required);
+    }
+
+    @Override public byte[] coverageSearch(long coverage, byte[] request) {
+        return replayCall(Functions.COVERAGE_SEARCH, coverage, request);
     }
 
     @Override public void coverageFree(long coverage) {

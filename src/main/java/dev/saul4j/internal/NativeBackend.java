@@ -12,6 +12,7 @@ public interface NativeBackend {
     long coverageStart(long bundle, byte[] machine);
     long replayStartCovered(long coverage, int purpose);
     byte[] coverageReportRequired(long coverage, byte[] required);
+    byte[] coverageSearch(long coverage, byte[] request);
     void coverageFree(long coverage);
     byte[] replayBeginInit(long replay, byte[] args);
     byte[] replayFinishInit(long replay, byte[] observation);

@@ -15,6 +15,7 @@ public final class JniBackend implements NativeBackend {
     @Override public native long coverageStart(long bundle, byte[] machine);
     @Override public native long replayStartCovered(long coverage, int purpose);
     @Override public native byte[] coverageReportRequired(long coverage, byte[] required);
+    @Override public native byte[] coverageSearch(long coverage, byte[] request);
     @Override public native void coverageFree(long coverage);
     @Override public native byte[] replayBeginInit(long replay, byte[] args);
     @Override public native byte[] replayFinishInit(long replay, byte[] observation);

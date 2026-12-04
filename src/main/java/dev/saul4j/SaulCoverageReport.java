@@ -12,6 +12,18 @@ public final class SaulCoverageReport {
     }
 
     public String getMachine() { return (String) report.get("machine"); }
+    public String getContractId() { return (String) report.get("contract_id"); }
+    /** The native search result, including the limits and number of explored states. */
+    public Map<String, Object> getWitnessSearch() {
+        Object search = report.get("witness_search");
+        return search == null ? Map.of() : object(search);
+    }
+    /** Diagnostics about saved witnesses that could not be used. */
+    @SuppressWarnings("unchecked")
+    public List<String> getWitnessDiagnostics() {
+        Object diagnostics = report.get("witness_diagnostics");
+        return diagnostics == null ? List.of() : (List<String>) diagnostics;
+    }
     public long getSnapshots() { return ((Number) report.get("snapshots")).longValue(); }
     public boolean requirementsMet() { return Boolean.TRUE.equals(report.get("requirements_met")); }
     public List<Map<String, Object>> getActions() { return entries("actions"); }
@@ -24,4 +36,6 @@ public final class SaulCoverageReport {
     private List<Map<String, Object>> entries(String name) {
         return (List<Map<String, Object>>) report.get(name);
     }
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> object(Object value) { return (Map<String, Object>) value; }
 }

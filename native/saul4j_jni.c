@@ -156,6 +156,17 @@ JNIEXPORT jbyteArray JNICALL JNI_METHOD(coverageReportRequired)(JNIEnv *env, job
     return read ? copy_output(env, output) : NULL;
 }
 
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(coverageSearch)(JNIEnv *env, jobject self,
+    jlong coverage, jbyteArray request) {
+    (void)self;
+    Input input = {.array = request};
+    SaulBytes output = {0};
+    bool read = read_inputs(env, &input, 1);
+    if (read) output = saul_coverage_search((SaulCoverage *)(intptr_t)coverage, input.bytes);
+    release_inputs(env, &input, 1);
+    return read ? copy_output(env, output) : NULL;
+}
+
 JNIEXPORT void JNICALL JNI_METHOD(coverageFree)(JNIEnv *env, jobject self, jlong coverage) {
     (void)env;
     (void)self;

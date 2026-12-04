@@ -10,6 +10,8 @@ import java.io.InputStream;
 import java.lang.reflect.Proxy;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
 import org.junit.jupiter.api.extension.ExtensionContext;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class AccountE2ETest {
@@ -304,6 +307,71 @@ final class AccountE2ETest {
             rejections = @SaulContract.Rejection(exception = BelowMinimum.class, reason = "below_minimum"))
     static final class RequiredCoverage extends OptionalCoverage {
         RequiredCoverage(boolean faulty) { super(faulty); }
+    }
+
+    @Test
+    void searchesAndReplaysDeterministicWitnesses(@TempDir Path temp) throws IOException {
+        Path first = temp.resolve("account.json");
+        Path second = temp.resolve("same-search.json");
+        WitnessGate fixture = new WitnessGate();
+
+        SaulCoverageException exhausted = assertThrows(SaulCoverageException.class,
+                () -> SaulVerifier.verifyWithCoverage(fixture, new SaulWitnessOptions(first, 1, 16, 8)));
+        assertEquals(1L, ((Map<?, ?>) exhausted.getReport().getWitnessSearch().get("limits")).get("depth"));
+        assertTrue((Long) exhausted.getReport().getWitnessSearch().get("explored_states") <= 16);
+        assertFalse(Files.exists(first));
+
+        SaulCoverageReport guided = SaulVerifier.verifyWithCoverage(fixture, new SaulWitnessOptions(first, 2, 32, 8));
+        SaulCoverageReport repeated = SaulVerifier.verifyWithCoverage(fixture, new SaulWitnessOptions(second, 2, 32, 8));
+        assertEquals(guided.getWitnessSearch(), repeated.getWitnessSearch());
+        assertArrayEquals(Files.readAllBytes(first), Files.readAllBytes(second));
+        assertEquals("hit", guided.getRequirements().get(0).get("status"));
+        assertEquals(0, guided.getSnapshots());
+        assertTrue(guided.getTargets().stream().anyMatch(target ->
+                target.get("name").equals("withdraw_conserves_value") && target.get("count").equals(1L)));
+
+        SaulCoverageReport supplied = SaulVerifier.verifyWithCoverage(fixture, new SaulWitnessOptions(first, 0, 0, 0));
+        assertTrue(supplied.requirementsMet());
+        assertTrue(supplied.getWitnessSearch().isEmpty());
+
+        Files.writeString(second, "{\"version\":1,\"machine\":\"Account\",\"contract_id\":\"" + guided.getContractId()
+                + "\",\"entries\":[{\"target\":\"frozen_blocks_withdraw\",\"init_args\":[0,0],\"steps\":[]}]}");
+        SaulCoverageException missed = assertThrows(SaulCoverageException.class, () ->
+                SaulVerifier.verifyWithCoverage(fixture, new SaulWitnessOptions(second, 0, 0, 0)));
+        assertTrue(missed.getReport().getWitnessDiagnostics().contains("Witness replay hit no coverage targets"));
+
+        Path refreshed = temp.resolve("refreshed.json");
+        Files.writeString(refreshed, Files.readString(second).replace("frozen_blocks_withdraw", "untouched_target"));
+        SaulVerifier.verifyWithCoverage(fixture, new SaulWitnessOptions(refreshed, 2, 32, 8));
+        assertTrue(Files.readString(refreshed).contains("untouched_target"));
+        assertTrue(Files.readString(refreshed).contains("frozen_blocks_withdraw"));
+
+        String changedLaws = source(LAWS) + "\n";
+        ConformanceRunner runner = new ConformanceRunner(NativeLoader.load(), new MachineAdapter(fixture));
+        SaulCoverageReport regenerated = runner.verifyWithCoverage(LAWS, bytes(changedLaws), PROOF, bytes(source(PROOF)),
+                "Account", 42, 0, 0, List.of("frozen_blocks_withdraw"), new SaulWitnessOptions(first, 2, 32, 8));
+        assertNotEquals(guided.getContractId(), regenerated.getContractId());
+        assertTrue(regenerated.getWitnessDiagnostics().get(0).contains("Stale witness"));
+        assertTrue(Files.readString(first).contains(regenerated.getContractId()));
+    }
+
+    @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 0, maxSteps = 0,
+            requiredCoverage = "frozen_blocks_withdraw", rejections = {
+                @SaulContract.Rejection(exception = BelowMinimum.class, reason = "below_minimum"),
+                @SaulContract.Rejection(action = "deposit", exception = AccountRejection.class,
+                        code = "ZERO", reason = "zero_deposit"),
+                @SaulContract.Rejection(action = "deposit", exception = AccountRejection.class,
+                        code = "FROZEN", reason = "account_frozen"),
+                @SaulContract.Rejection(action = "withdraw", exception = AccountRejection.class,
+                        code = "FROZEN", reason = "account_frozen"),
+                @SaulContract.Rejection(action = "withdraw", exception = AccountRejection.class,
+                        code = "FUNDS", reason = "insufficient_funds")
+            })
+    static final class WitnessGate {
+        @SaulSubject
+        AccountService subject(long initial, long min) {
+            return new AccountService(initial, min);
+        }
     }
 
     @Test

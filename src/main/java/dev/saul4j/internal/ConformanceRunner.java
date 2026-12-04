@@ -6,15 +6,20 @@ import dev.saul4j.SaulCoverageReport;
 import dev.saul4j.SaulReplayScope;
 import dev.saul4j.SaulVerificationException;
 import dev.saul4j.SaulViolation;
+import dev.saul4j.SaulWitnessOptions;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Predicate;
 
 public final class ConformanceRunner {
     private static final int NORMAL_REPLAY = 0;
+    private static final int WITNESS_REPLAY = 1;
     private final NativeBackend backend;
     private final ReplayBinding adapter;
 
@@ -29,13 +34,13 @@ public final class ConformanceRunner {
 
     public void verify(String lawsName, byte[] laws, String proofName, byte[] proof,
                        String machine, long seed, int traces, int maxSteps) {
-        verifyWithCoverage(lawsName, laws, proofName, proof, machine, seed, traces, maxSteps, List.of());
+        verifyWithCoverage(lawsName, laws, proofName, proof, machine, seed, traces, maxSteps, List.of(), null);
     }
 
     public SaulCoverageReport verifyWithCoverage(String lawsName, byte[] laws, String proofName, byte[] proof,
                                                  String machine, long seed, int traces, int maxSteps,
-                                                 List<String> required) {
-        RunResult result = run(lawsName, laws, proofName, proof, machine, seed, traces, maxSteps, null, required);
+                                                 List<String> required, SaulWitnessOptions options) {
+        RunResult result = run(lawsName, laws, proofName, proof, machine, seed, traces, maxSteps, null, required, options);
         if (result.failure != null) throw result.failure;
         if (!result.coverage.requirementsMet()) throw new SaulCoverageException(result.coverage);
         return result.coverage;
@@ -45,12 +50,12 @@ public final class ConformanceRunner {
                                         String machine, long seed, int traces, int maxSteps,
                                         Predicate<SaulViolation.Identity> expected) {
         return run(lawsName, laws, proofName, proof, machine, seed,
-                traces, maxSteps, Objects.requireNonNull(expected), List.of()).failure.getViolation();
+                traces, maxSteps, Objects.requireNonNull(expected), List.of(), null).failure.getViolation();
     }
 
     private RunResult run(String lawsName, byte[] laws, String proofName, byte[] proof,
                           String machine, long seed, int traces, int maxSteps,
-                          Predicate<SaulViolation.Identity> expected, List<String> required) {
+                          Predicate<SaulViolation.Identity> expected, List<String> required, SaulWitnessOptions options) {
         long bundle = backend.bundleCompile(bytes(lawsName), laws, bytes(proofName), proof);
         if (bundle == 0) throw new SaulVerificationException("libsaul could not allocate a contract bundle");
         long coverage = 0;
@@ -60,19 +65,26 @@ public final class ConformanceRunner {
                 throw new SaulVerificationException(formatVerification(verification));
             }
             byte[] machineName = bytes(machine);
+            if (expected == null) {
+                coverage = backend.coverageStart(bundle, machineName);
+                if (coverage == 0) throw new SaulVerificationException("libsaul could not start a coverage run");
+            }
+            WitnessRun witnesses = options == null ? null
+                    : new WitnessRun(bundle, machine, machineName, coverage, seed, required, options);
+            if (witnesses != null) {
+                SaulConformanceException failure = witnesses.replaySavedAndSearch();
+                if (failure != null) return new RunResult(failure, null);
+            }
+
             Map<String, Object> batch = object(JsonCodec.parse(
                     backend.machineGenerateTraces(bundle, machineName, seed, traces, maxSteps)));
             if (batch.containsKey("error")) {
                 throw new SaulVerificationException("Trace generation failed: " + JsonCodec.writeString(batch));
             }
-            if (expected == null) {
-                coverage = backend.coverageStart(bundle, machineName);
-                if (coverage == 0) throw new SaulVerificationException("libsaul could not start a coverage run");
-            }
             SaulConformanceException unexpected = null;
             for (Object value : array(batch.get("traces"))) {
                 Map<String, Object> trace = object(value);
-                Divergence failure = replay(bundle, machineName, trace, coverage);
+                Divergence failure = replay(bundle, machineName, trace, coverage, NORMAL_REPLAY);
                 if (failure == null) continue;
                 SaulViolation.Identity identity = failure.identity(machine);
                 if (expected == null || expected.test(identity)) {
@@ -90,8 +102,8 @@ public final class ConformanceRunner {
                 }
                 throw new AssertionError("Expected a matching Saul violation but every replay conformed");
             }
-            Map<String, Object> report = replayResponse("report coverage",
-                    backend.coverageReportRequired(coverage, JsonCodec.write(required)));
+            Map<String, Object> report = coverageReport(coverage, required);
+            if (witnesses != null) witnesses.publish(report);
             return new RunResult(null, new SaulCoverageReport(report));
         } catch (ReplayCleanupFailure cleanupFailure) {
             SaulVerificationException error = new SaulVerificationException("Saul replay cleanup failed");
@@ -154,7 +166,7 @@ public final class ConformanceRunner {
     }
 
     private Divergence replayCandidate(long bundle, byte[] machine, Map<String, Object> trace) {
-        Divergence candidate = replay(bundle, machine, trace, 0);
+        Divergence candidate = replay(bundle, machine, trace, 0, NORMAL_REPLAY);
         if (candidate != null && candidate.getSuppressed().length > 0) {
             Throwable[] failures = candidate.getSuppressed();
             ReplayCleanupFailure cleanup = new ReplayCleanupFailure(failures[0]);
@@ -164,8 +176,8 @@ public final class ConformanceRunner {
         return candidate;
     }
 
-    private Divergence replay(long bundle, byte[] machine, Map<String, Object> trace, long coverage) {
-        long replay = coverage == 0 ? backend.replayStart(bundle, machine) : backend.replayStartCovered(coverage, NORMAL_REPLAY);
+    private Divergence replay(long bundle, byte[] machine, Map<String, Object> trace, long coverage, int purpose) {
+        long replay = coverage == 0 ? backend.replayStart(bundle, machine) : backend.replayStartCovered(coverage, purpose);
         if (replay == 0) throw new SaulVerificationException("libsaul could not start a replay session");
         boolean replayCompleted = false;
         try (AutoCloseable session = () -> backend.replayFree(replay);
@@ -301,6 +313,96 @@ public final class ConformanceRunner {
 
         ReplayCleanupFailure(Throwable cause) {
             super(cause);
+        }
+    }
+
+    private Map<String, Object> coverageReport(long coverage, List<String> required) {
+        return replayResponse("report coverage", backend.coverageReportRequired(coverage, JsonCodec.write(required)));
+    }
+
+    private final class WitnessRun {
+        final long bundle;
+        final String machine;
+        final byte[] machineName;
+        final long coverage;
+        final long seed;
+        final List<String> required;
+        final SaulWitnessOptions options;
+        final String contractId;
+        final Set<String> attempted = new HashSet<>();
+        final Map<String, Map<String, Object>> saved = new LinkedHashMap<>();
+        final Map<String, Map<String, Object>> observed = new LinkedHashMap<>();
+        final List<String> diagnostics = new ArrayList<>();
+        Map<String, Object> search = Map.of();
+        SaulCoverageReport current;
+
+        WitnessRun(long bundle, String machine, byte[] machineName, long coverage, long seed,
+                   List<String> required, SaulWitnessOptions options) {
+            this.bundle = bundle;
+            this.machine = machine;
+            this.machineName = machineName;
+            this.coverage = coverage;
+            this.seed = seed;
+            this.required = required;
+            this.options = options;
+            this.current = new SaulCoverageReport(coverageReport(coverage, required));
+            this.contractId = current.getContractId();
+        }
+
+        SaulConformanceException replaySavedAndSearch() {
+            for (Map<String, Object> entry : WitnessFile.read(options.getPath(), machine, contractId, diagnostics)) {
+                saved.putIfAbsent((String) entry.get("target"), entry);
+                SaulConformanceException failure = attempt(Map.of("init_args", entry.get("init_args"), "steps", entry.get("steps")));
+                if (failure != null) return failure;
+            }
+            List<String> outstanding = new ArrayList<>();
+            for (Map<String, Object> requirement : current.getRequirements()) {
+                if ("unhit".equals(requirement.get("status"))) outstanding.add((String) requirement.get("name"));
+            }
+            if (outstanding.isEmpty()) return null;
+
+            search = replayResponse("search coverage witnesses", backend.coverageSearch(coverage, JsonCodec.write(Map.of(
+                    "targets", outstanding, "depth", options.getDepth(), "states", options.getStates(), "inputs", options.getInputs()))));
+            if (!contractId.equals(search.get("contract_id")) || !machine.equals(search.get("machine"))) {
+                throw new SaulVerificationException("libsaul returned witnesses for a different contract");
+            }
+            for (Object value : array(search.get("targets"))) {
+                Map<String, Object> target = object(value);
+                if (!"found".equals(target.get("status")) || observed.containsKey(target.get("name"))) continue;
+                SaulConformanceException failure = attempt(object(target.get("witness")));
+                if (failure != null) return failure;
+            }
+            return null;
+        }
+
+        private SaulConformanceException attempt(Map<String, Object> trace) {
+            if (!attempted.add(JsonCodec.writeString(trace))) return null;
+            Divergence failure = replay(bundle, machineName, trace, coverage, WITNESS_REPLAY);
+            if (failure != null) return shrink(bundle, machineName, seed, trace, failure, failure.identity(machine));
+            SaulCoverageReport previous = current;
+            current = new SaulCoverageReport(coverageReport(coverage, required));
+            List<Map<String, Object>> actual = current.getTargets();
+            List<Map<String, Object>> prior = previous.getTargets();
+            boolean hit = false;
+            for (int i = 0; i < actual.size(); ++i) {
+                Map<String, Object> target = actual.get(i);
+                if (target.get("count").equals(prior.get(i).get("count"))) continue;
+                hit = true;
+                String name = (String) target.get("name");
+                observed.putIfAbsent(name, Map.of("target", name, "init_args", trace.get("init_args"), "steps", trace.get("steps")));
+            }
+            if (!hit) diagnostics.add("Witness replay hit no coverage targets");
+            return null;
+        }
+
+        void publish(Map<String, Object> report) {
+            Map<String, Map<String, Object>> refreshed = new LinkedHashMap<>(saved);
+            refreshed.putAll(observed);
+            if (!refreshed.equals(saved)) {
+                WitnessFile.write(options.getPath(), machine, contractId, new ArrayList<>(refreshed.values()));
+            }
+            report.put("witness_search", search);
+            report.put("witness_diagnostics", diagnostics);
         }
     }
 
