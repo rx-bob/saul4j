@@ -86,7 +86,7 @@ for (machine in listOf("Account", "Router")) {
     sourceSets.test.get().java.srcDir(generateTestAdapter(machine))
 }
 
-for (machine in listOf("FiniteTopicRouter", "BoundedQuota")) {
+for (machine in listOf("FiniteTopicRouter", "BoundedQuota", "ProviderQuotaRouter")) {
     sourceSets.test.get().java.srcDir(generateTestAdapter(machine, libsaul.resolve("tests/fixtures")))
 }
 

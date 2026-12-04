@@ -54,12 +54,19 @@ public final class SaulVerifier {
     /** Finds and minimizes a conformance failure whose identity matches the predicate. */
     public static SaulViolation assertViolation(Object fixture, Predicate<SaulViolation.Identity> expected) {
         Objects.requireNonNull(fixture, "fixture");
-        return assertViolation(fixture.getClass(), fixture, expected);
+        return assertViolation(fixture.getClass(), fixture, expected, null);
+    }
+
+    /** Replays saved inputs first, then searches the seeded run for a matching violation. */
+    public static SaulViolation assertViolation(Object fixture, Predicate<SaulViolation.Identity> expected,
+                                                SaulWitnessOptions saved) {
+        Objects.requireNonNull(fixture, "fixture");
+        return assertViolation(fixture.getClass(), fixture, expected, Objects.requireNonNull(saved, "saved"));
     }
 
     /** Finds and minimizes a matching violation for a class-based subject binding. */
     public static SaulViolation assertViolation(Class<?> fixtureType, Predicate<SaulViolation.Identity> expected) {
-        return assertViolation(Objects.requireNonNull(fixtureType, "fixtureType"), null, expected);
+        return assertViolation(Objects.requireNonNull(fixtureType, "fixtureType"), null, expected, null);
     }
 
     private static SaulCoverageReport verifyWithCoverage(Class<?> fixture, Object instance, SaulWitnessOptions options) {
@@ -70,12 +77,13 @@ public final class SaulVerifier {
                 List.of(contract.requiredCoverage()), options);
     }
 
-    private static SaulViolation assertViolation(Class<?> fixture, Object instance, Predicate<SaulViolation.Identity> expected) {
+    private static SaulViolation assertViolation(Class<?> fixture, Object instance, Predicate<SaulViolation.Identity> expected,
+                                                 SaulWitnessOptions saved) {
         Objects.requireNonNull(expected, "expected");
         Binding binding = bind(fixture, instance);
         SaulContract contract = binding.contract;
         return binding.runner.assertViolation(contract.laws(), binding.laws, binding.proofName, binding.proof,
-                contract.machine(), contract.seed(), contract.traces(), contract.maxSteps(), expected);
+                contract.machine(), contract.seed(), contract.traces(), contract.maxSteps(), expected, saved);
     }
 
     private static Binding bind(Class<?> fixture, Object instance) {

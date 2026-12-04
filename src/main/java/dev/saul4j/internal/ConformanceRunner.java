@@ -48,9 +48,9 @@ public final class ConformanceRunner {
 
     public SaulViolation assertViolation(String lawsName, byte[] laws, String proofName, byte[] proof,
                                         String machine, long seed, int traces, int maxSteps,
-                                        Predicate<SaulViolation.Identity> expected) {
+                                        Predicate<SaulViolation.Identity> expected, SaulWitnessOptions saved) {
         return run(lawsName, laws, proofName, proof, machine, seed,
-                traces, maxSteps, Objects.requireNonNull(expected), List.of(), null).failure.getViolation();
+                traces, maxSteps, Objects.requireNonNull(expected), List.of(), saved).failure.getViolation();
     }
 
     private RunResult run(String lawsName, byte[] laws, String proofName, byte[] proof,
@@ -65,15 +65,17 @@ public final class ConformanceRunner {
                 throw new SaulVerificationException(formatVerification(verification));
             }
             byte[] machineName = bytes(machine);
-            if (expected == null) {
+            if (expected == null || options != null) {
                 coverage = backend.coverageStart(bundle, machineName);
                 if (coverage == 0) throw new SaulVerificationException("libsaul could not start a coverage run");
             }
             WitnessRun witnesses = options == null ? null
                     : new WitnessRun(bundle, machine, machineName, coverage, seed, required, options);
+            SaulConformanceException unexpected = null;
             if (witnesses != null) {
-                SaulConformanceException failure = witnesses.replaySavedAndSearch();
+                SaulConformanceException failure = witnesses.replaySavedAndSearch(expected);
                 if (failure != null) return new RunResult(failure, null);
+                unexpected = witnesses.unexpected;
             }
 
             Map<String, Object> batch = object(JsonCodec.parse(
@@ -81,7 +83,6 @@ public final class ConformanceRunner {
             if (batch.containsKey("error")) {
                 throw new SaulVerificationException("Trace generation failed: " + JsonCodec.writeString(batch));
             }
-            SaulConformanceException unexpected = null;
             boolean incremental = Boolean.TRUE.equals(batch.get("incremental"));
             int ordinal = 0;
             for (Object value : array(batch.get("traces"))) {
@@ -367,6 +368,7 @@ public final class ConformanceRunner {
         final List<String> diagnostics = new ArrayList<>();
         Map<String, Object> search = Map.of();
         SaulCoverageReport current;
+        SaulConformanceException unexpected;
 
         WitnessRun(long bundle, String machine, byte[] machineName, long coverage, long seed,
                    List<String> required, SaulWitnessOptions options) {
@@ -381,12 +383,15 @@ public final class ConformanceRunner {
             this.contractId = current.getContractId();
         }
 
-        SaulConformanceException replaySavedAndSearch() {
+        SaulConformanceException replaySavedAndSearch(Predicate<SaulViolation.Identity> expected) {
             for (Map<String, Object> entry : WitnessFile.read(options.getPath(), machine, contractId, diagnostics)) {
                 saved.putIfAbsent((String) entry.get("target"), entry);
                 SaulConformanceException failure = attempt(Map.of("init_args", entry.get("init_args"), "steps", entry.get("steps")));
-                if (failure != null) return failure;
+                if (failure == null) continue;
+                if (expected == null || expected.test(failure.getViolation().getIdentity())) return failure;
+                if (unexpected == null) unexpected = failure;
             }
+            if (expected != null) return null;
             List<String> outstanding = new ArrayList<>();
             for (Map<String, Object> requirement : current.getRequirements()) {
                 if ("unhit".equals(requirement.get("status"))) outstanding.add((String) requirement.get("name"));
