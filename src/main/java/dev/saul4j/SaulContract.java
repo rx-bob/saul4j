@@ -22,4 +22,21 @@ public @interface SaulContract {
         IllegalArgumentException.class,
         IllegalStateException.class
     };
+
+    /** Maps observed domain failures to exact Saul rejection reasons. */
+    Rejection[] rejections() default {};
+
+    enum RejectionSource { EXCEPTION, FALSE_RETURN, EMPTY_RETURN }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target({})
+    @interface Rejection {
+        /** The Saul action name. An empty name selects initialization, including factory returns. */
+        String action() default "";
+        String reason();
+        RejectionSource source() default RejectionSource.EXCEPTION;
+        Class<? extends Throwable> exception() default Throwable.class;
+        /** Optional stable code reported by a SaulRejectionCode exception. */
+        String code() default "";
+    }
 }

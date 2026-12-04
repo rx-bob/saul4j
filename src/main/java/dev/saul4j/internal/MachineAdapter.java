@@ -2,9 +2,11 @@ package dev.saul4j.internal;
 
 import dev.saul4j.SaulAction;
 import dev.saul4j.SaulContract;
+import dev.saul4j.SaulContract.RejectionSource;
 import dev.saul4j.SaulField;
 import dev.saul4j.SaulInit;
 import dev.saul4j.SaulReplayScope;
+import dev.saul4j.SaulSubject;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -31,6 +33,7 @@ public final class MachineAdapter {
     private final Map<String, List<ActionCall>> actions;
     private final Map<String, MethodHandle> fieldReaders;
     private final Class<? extends Throwable>[] rejectedTypes;
+    private final RejectionMappings rejectionMappings;
 
     public MachineAdapter(Class<?> subjectType) {
         this(subjectType, rejectedTypes(subjectType));
@@ -42,20 +45,26 @@ public final class MachineAdapter {
     }
 
     private MachineAdapter(FactoryBinding binding) {
-        this(binding.subjectType, binding.init, rejectedTypes(binding.fixtureType));
+        this(binding.subjectType, binding.init, rejectedTypes(binding.fixtureType), binding.fixtureType);
     }
 
     public MachineAdapter(Class<?> subjectType, Class<? extends Throwable>[] rejectedTypes) {
-        this(subjectType, findInitUnchecked(subjectType), rejectedTypes);
+        this(subjectType, findInitUnchecked(subjectType), rejectedTypes, subjectType);
     }
 
-    private MachineAdapter(Class<?> subjectType, InitCall init, Class<? extends Throwable>[] rejectedTypes) {
+    /** Binds a subject class using the configuration declared on its enclosing fixture. */
+    public MachineAdapter(Class<?> subjectType, Class<?> bindingType, Class<? extends Throwable>[] rejectedTypes) {
+        this(subjectType, findInitUnchecked(subjectType), rejectedTypes, bindingType);
+    }
+
+    private MachineAdapter(Class<?> subjectType, InitCall init, Class<? extends Throwable>[] rejectedTypes, Class<?> bindingType) {
         if (subjectType == null) throw new IllegalArgumentException("subjectType is null");
         this.subjectType = subjectType;
         this.rejectedTypes = rejectedTypes == null ? emptyTypes() : rejectedTypes.clone();
         try {
             this.init = init;
             this.actions = findActions(subjectType);
+            this.rejectionMappings = new RejectionMappings(bindingType, actions.keySet());
             this.fieldReaders = new ConcurrentHashMap<String, MethodHandle>();
         } catch (ReflectiveOperationException e) {
             throw new IllegalArgumentException("cannot bind subject " + subjectType.getName(), e);
@@ -74,11 +83,23 @@ public final class MachineAdapter {
         try {
             value = init.handle.invokeWithArguments(converted);
         } catch (Throwable failure) {
-            if (isRejected(failure)) return StepResult.rejected(reason(failure), failure);
-            throw failure;
+            return exceptionRejection("", failure);
         }
-        if (value == null || !subjectType.isInstance(value)) throw new IllegalStateException("init must return an instance of " + subjectType.getName());
-        return StepResult.accepted(value);
+        if (subjectType.isInstance(value)) return StepResult.accepted(value);
+        if (Boolean.FALSE.equals(value)) {
+            String reason = rejectionMappings.returnReason("", RejectionSource.FALSE_RETURN);
+            if (reason != null) return StepResult.rejected("false_return", reason, null);
+        }
+        if (value instanceof Optional<?>) {
+            Optional<?> optional = (Optional<?>) value;
+            if (optional.isEmpty()) {
+                String reason = rejectionMappings.returnReason("", RejectionSource.EMPTY_RETURN);
+                if (reason != null) return StepResult.rejected("empty_return", reason, null);
+            } else if (subjectType.isInstance(optional.get())) {
+                return StepResult.accepted(optional.get());
+            }
+        }
+        throw new IllegalStateException("init must return an instance of " + subjectType.getName());
     }
 
     /** Invokes action against subject. Void mutators retain subject; value methods replace it. */
@@ -99,13 +120,15 @@ public final class MachineAdapter {
         final Object returned;
         try { returned = selected.handle.invokeWithArguments(callArgs); }
         catch (Throwable failure) {
-            if (isRejected(failure)) return StepResult.rejected(reason(failure), failure);
-            throw failure;
+            return exceptionRejection(actionName, failure);
         }
         if (selected.rejectOnFalse && returned instanceof Boolean) {
-            return Boolean.TRUE.equals(returned) ? StepResult.accepted(subject) : StepResult.rejected("false_return");
+            return Boolean.TRUE.equals(returned) ? StepResult.accepted(subject)
+                    : StepResult.rejected("false_return", rejectionMappings.returnReason(actionName, RejectionSource.FALSE_RETURN), null);
         }
-        if (selected.rejectOnEmpty && returned instanceof Optional<?> && !((Optional<?>) returned).isPresent()) return StepResult.rejected("empty_return");
+        if (selected.rejectOnEmpty && returned instanceof Optional<?> && !((Optional<?>) returned).isPresent()) {
+            return StepResult.rejected("empty_return", rejectionMappings.returnReason(actionName, RejectionSource.EMPTY_RETURN), null);
+        }
         Object next = returned == null ? subject : returned;
         if (returned instanceof Optional<?>) {
             Optional<?> optional = (Optional<?>) returned;
@@ -124,14 +147,19 @@ public final class MachineAdapter {
     }
 
     /** Encodes the host result for the portable replay session. */
-    byte[] observation(StepResult result, Collection<String> fieldNames) throws Throwable {
+    byte[] observation(StepResult result, Object previous, Collection<String> fieldNames) throws Throwable {
         Map<String, Object> observation = new LinkedHashMap<>();
         observation.put("status", result.getStatus());
-        if (result.isAccepted()) {
-            observation.put("state", state(result.getState(), fieldNames));
-        }
-        // The reflection annotations identify rejections without mapping Java exception messages to Saul reasons.
+        Object subject = result.isAccepted() ? result.getState() : previous;
+        if (subject != null) observation.put("state", state(subject, fieldNames));
+        if (result.portableReason != null) observation.put("reason", result.portableReason);
         return JsonCodec.write(observation);
+    }
+
+    private StepResult exceptionRejection(String action, Throwable failure) throws Throwable {
+        String portableReason = rejectionMappings.exceptionReason(action, failure);
+        if (portableReason == null && !isRejected(failure)) throw failure;
+        return StepResult.rejected(reason(failure), portableReason, failure);
     }
 
     private MethodHandle reader(String stateName) {
@@ -202,14 +230,18 @@ public final class MachineAdapter {
     private static FactoryBinding factoryBinding(Object fixture) {
         if (fixture == null) throw new IllegalArgumentException("fixture is null");
         List<Method> factories = new ArrayList<Method>();
-        for (Method method : allMethods(fixture.getClass())) if (method.isAnnotationPresent(dev.saul4j.SaulSubject.class)) factories.add(method);
+        for (Method method : allMethods(fixture.getClass())) if (method.isAnnotationPresent(SaulSubject.class)) factories.add(method);
         if (factories.size() != 1) throw new IllegalArgumentException("fixture must have exactly one @SaulSubject factory method");
         Method factory = factories.get(0);
-        if (factory.getReturnType() == Void.TYPE || factory.getReturnType().isPrimitive()) throw new IllegalArgumentException("@SaulSubject factory must return a subject type");
+        Class<?> declaredType = factory.getAnnotation(SaulSubject.class).subjectType();
+        Class<?> subjectType = declaredType == Void.class ? factory.getReturnType() : declaredType;
+        if (factory.getReturnType() == Void.TYPE || subjectType.isPrimitive()) {
+            throw new IllegalArgumentException("@SaulSubject factory must declare a subject type");
+        }
         try {
             MethodHandle handle = unreflect(fixture.getClass(), factory);
             if (!Modifier.isStatic(factory.getModifiers())) handle = handle.bindTo(fixture);
-            return new FactoryBinding(factory.getReturnType(), new InitCall(handle, factory.getParameterTypes()), fixture.getClass());
+            return new FactoryBinding(subjectType, new InitCall(handle, factory.getParameterTypes()), fixture.getClass());
         } catch (IllegalAccessException e) { throw new IllegalArgumentException("cannot access @SaulSubject factory", e); }
     }
 
@@ -376,19 +408,21 @@ public final class MachineAdapter {
         private final String status;
         private final Object state;
         private final String reason;
+        private final String portableReason;
         private final Throwable cause;
 
-        private StepResult(String status, Object state, String reason, Throwable cause) {
+        private StepResult(String status, Object state, String reason, String portableReason, Throwable cause) {
             this.status = status;
             this.state = state;
             this.reason = reason;
+            this.portableReason = portableReason;
             this.cause = cause;
         }
 
-        public static StepResult accepted(Object state) { return new StepResult("accepted", state, null, null); }
-        public static StepResult rejected(String reason) { return rejected(reason, null); }
-        private static StepResult rejected(String reason, Throwable cause) {
-            return new StepResult("rejected", null, reason, cause);
+        public static StepResult accepted(Object state) { return new StepResult("accepted", state, null, null, null); }
+        public static StepResult rejected(String reason) { return rejected(reason, null, null); }
+        private static StepResult rejected(String reason, String portableReason, Throwable cause) {
+            return new StepResult("rejected", null, reason, portableReason, cause);
         }
 
         public String getStatus() { return status; }

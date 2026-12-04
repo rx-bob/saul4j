@@ -133,7 +133,7 @@ public final class ConformanceRunner {
         byte[] observation;
         try {
             actual = adapter.initialize(args, scope);
-            observation = adapter.observation(actual, fields);
+            observation = adapter.observation(actual, null, fields);
         } catch (Throwable crash) {
             return finishInit(replay, JsonCodec.write(Map.of("status", "host_crash")), crash);
         }
@@ -151,7 +151,7 @@ public final class ConformanceRunner {
             replayResponse("begin " + location, backend.replayBeginAction(replay, JsonCodec.write(action)));
             try {
                 actual = adapter.step(subject, name, actionArgs);
-                observation = adapter.observation(actual, fields);
+                observation = adapter.observation(actual, subject, fields);
             } catch (Throwable crash) {
                 return finishAction(replay, location, JsonCodec.write(Map.of("status", "host_crash")), crash);
             }

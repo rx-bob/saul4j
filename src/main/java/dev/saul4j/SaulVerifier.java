@@ -43,7 +43,7 @@ public final class SaulVerifier {
             }
             adapter = new MachineAdapter(instance);
         } else {
-            adapter = new MachineAdapter(subjectClass(fixture), contract.rejectedExceptions());
+            adapter = new MachineAdapter(subjectClass(fixture), fixture, contract.rejectedExceptions());
         }
         new ConformanceRunner(NativeLoader.load(), adapter).verify(contract.laws(), laws, proofName, proof,
                 contract.machine(), contract.seed(), contract.traces(), contract.maxSteps());

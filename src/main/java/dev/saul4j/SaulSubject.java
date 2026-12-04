@@ -12,4 +12,6 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 @Target({ElementType.TYPE, ElementType.FIELD, ElementType.PARAMETER, ElementType.METHOD})
 public @interface SaulSubject {
+    /** Declares the subject type for a factory that returns a wrapper or heterogeneous result. */
+    Class<?> subjectType() default Void.class;
 }

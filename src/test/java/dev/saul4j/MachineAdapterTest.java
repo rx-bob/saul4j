@@ -21,6 +21,14 @@ public final class MachineAdapterTest {
         bindsRecordAndBooleanAction();
     }
 
+    @Test
+    void diagnosesAmbiguousRejectionRules() {
+        IllegalArgumentException error = org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalArgumentException.class, () -> new MachineAdapter(new AmbiguousFixture()));
+        check(error.getMessage().contains("Ambiguous Saul rejection mapping for action 'withdraw'"),
+                "overlapping exception rules name their operation");
+    }
+
     public static void main(String[] args) throws Throwable {
         jsonRoundTripsWireValues();
         bindsMutableAndImmutableServices();
@@ -140,6 +148,16 @@ public final class MachineAdapterTest {
         @SaulInit public RecordAccount {}
         @SaulAction(rejectOnFalse = true)
         public boolean confirm(String choice) { return "allowed".equals(choice); }
+    }
+
+    @SaulContract(rejections = {
+        @SaulContract.Rejection(action = "withdraw", exception = IllegalStateException.class, reason = "frozen"),
+        @SaulContract.Rejection(action = "withdraw", exception = IllegalStateException.class, reason = "insufficient_funds")
+    })
+    public static final class AmbiguousFixture {
+        @SaulSubject public MutableAccount createSubject(@SaulInit long initial, long minimum) {
+            return new MutableAccount(initial, minimum);
+        }
     }
 
     @SaulContract(rejectedExceptions = {FixtureRejection.class})

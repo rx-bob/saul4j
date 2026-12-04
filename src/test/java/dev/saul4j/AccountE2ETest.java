@@ -27,12 +27,29 @@ final class AccountE2ETest {
     private static final String LAWS = "contracts/Account.laws.saul";
     private static final String PROOF = "contracts/Account.proof.saul";
 
+    @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 100, maxSteps = 20, seed = 42,
+            rejections = {
+                @SaulContract.Rejection(exception = BelowMinimum.class, reason = "below_minimum"),
+                @SaulContract.Rejection(action = "deposit", exception = AccountRejection.class,
+                        code = "ZERO", reason = "zero_deposit"),
+                @SaulContract.Rejection(action = "deposit", exception = AccountRejection.class,
+                        code = "FROZEN", reason = "account_frozen"),
+                @SaulContract.Rejection(action = "withdraw", exception = AccountRejection.class,
+                        code = "FROZEN", reason = "account_frozen"),
+                @SaulContract.Rejection(action = "withdraw", exception = AccountRejection.class,
+                        code = "FUNDS", reason = "insufficient_funds")
+            })
     @Nested
-    @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 100, maxSteps = 20, seed = 42)
-    class CompliantAccount {
+    class AccountBinding {
+        private Class<? extends AccountService> type = AccountService.class;
+
         @SaulSubject
-        AccountService subject(@SaulInit long initial, long min) {
-            return new AccountService(initial, min);
+        AccountService subject(@SaulInit long initial, long min) throws Throwable {
+            try {
+                return type.getDeclaredConstructor(long.class, long.class).newInstance(initial, min);
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                throw failure.getCause();
+            }
         }
 
         @TestTemplate
@@ -76,8 +93,91 @@ final class AccountE2ETest {
     }
 
     @Test
-    void treatsAnnotatedExceptionMessagesAsHostDiagnostics() {
-        SaulVerifier.verify(HumanRejection.class);
+    void exposesLegacyStatusOnlyRejections() throws IOException {
+        SaulConformanceException error = assertThrows(SaulConformanceException.class,
+                () -> verify(new MachineAdapter(AccountService.class), source(LAWS), source(PROOF)));
+        assertEquals("reason_mismatch", error.getViolation().getKind());
+        assertNull(error.getViolation().getActual());
+    }
+
+    @Test
+    void distinguishesWrongReasonCrashAndRejectedWrite() {
+        SaulConformanceException wrong = conformanceFailure(WrongReason.class);
+        assertEquals("reason_mismatch", wrong.getViolation().getKind());
+        assertEquals("zero_deposit", wrong.getViolation().getExpected());
+        assertEquals("account_frozen", wrong.getViolation().getActual());
+
+        SaulConformanceException crash = conformanceFailure(CrashOnDeposit.class);
+        assertEquals("host_crash", crash.getViolation().getKind());
+        assertInstanceOf(NullPointerException.class, crash.getCause());
+
+        SaulConformanceException write = conformanceFailure(WriteOnReject.class);
+        assertEquals("field_mismatch", write.getViolation().getKind());
+        assertEquals(List.of("balance"), write.getViolation().getFieldPath());
+        assertEquals((Long) write.getViolation().getExpected() + 1, write.getViolation().getActual());
+        assertInstanceOf(AccountRejection.class, write.getCause());
+    }
+
+    @Test
+    void mapsFalseAndEmptyReturnsToRejectionReasons() {
+        String laws = String.join("\n",
+                "machine Returns",
+                "  field balance: Nat",
+                "  init()",
+                "  action try_false()",
+                "  action try_empty()",
+                "end", "");
+        String proof = String.join("\n",
+                "require \"LAWS\"",
+                "implement Returns",
+                "  def init() : StepResult(Returns)",
+                "    StepResult.accepted(Returns.new(balance: 1))",
+                "  end",
+                "  on try_false() do",
+                "    guard false, :declined",
+                "    self",
+                "  end",
+                "  on try_empty() do",
+                "    guard false, :empty",
+                "    self",
+                "  end",
+                "end", "");
+        new ConformanceRunner(NativeLoader.load(), new MachineAdapter(Returns.class))
+                .verify("LAWS", bytes(laws), "PROOF", bytes(proof), "Returns", 42, 20, 10);
+    }
+
+    @Test
+    void mapsFalseAndEmptyInitializationReturns() {
+        String laws = String.join("\n",
+                "machine Returns",
+                "  field balance: Nat",
+                "  init(accepted: Bool, use_false: Bool)",
+                "  action noop()",
+                "end", "");
+        String proof = String.join("\n",
+                "require \"LAWS\"",
+                "implement Returns",
+                "  def init(accepted: Bool, use_false: Bool) : StepResult(Returns)",
+                "    if accepted",
+                "      StepResult.accepted(Returns.new(balance: 1))",
+                "    else",
+                "      if use_false",
+                "        StepResult.rejected(:declined)",
+                "      else",
+                "        StepResult.rejected(:empty)",
+                "      end",
+                "    end",
+                "  end",
+                "  on noop() do",
+                "    self",
+                "  end",
+                "end", "");
+        InitReturns fixture = new InitReturns();
+        new ConformanceRunner(NativeLoader.load(), new MachineAdapter(fixture))
+                .verify("LAWS", bytes(laws), "PROOF", bytes(proof), "Returns", 42, 128, 1);
+        assertTrue(fixture.declined > 0);
+        assertTrue(fixture.empty > 0);
+        assertTrue(fixture.accepted > 0);
     }
 
     @Test
@@ -101,7 +201,8 @@ final class AccountE2ETest {
 
     @Test
     void junitAndPublicVerificationReportTheSameViolation() {
-        WrongBalance fixture = new WrongBalance(1, 0);
+        AccountBinding fixture = new AccountBinding();
+        fixture.type = WrongBalance.class;
         ExtensionContext.Store store = (ExtensionContext.Store) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[] { ExtensionContext.Store.class },
                 (proxy, method, args) -> {
@@ -212,16 +313,24 @@ final class AccountE2ETest {
         fixture.assertClosedInReverseOrder();
     }
 
-    private static SaulConformanceException conformanceFailure(Class<?> type) {
-        return assertThrows(SaulConformanceException.class, () -> SaulVerifier.verify(type));
+    private SaulConformanceException conformanceFailure(Class<? extends AccountService> type) {
+        AccountBinding fixture = new AccountBinding();
+        fixture.type = type;
+        return assertThrows(SaulConformanceException.class, () -> SaulVerifier.verify(fixture));
     }
 
     private static List<?> failingSteps(SaulViolation violation) {
         return (List<?>) violation.getBestTrace().get("steps");
     }
 
-    private static void verify(Class<?> subject, String laws, String proof) {
-        new ConformanceRunner(NativeLoader.load(), new MachineAdapter(subject))
+    private void verify(Class<? extends AccountService> subject, String laws, String proof) {
+        AccountBinding fixture = new AccountBinding();
+        fixture.type = subject;
+        verify(new MachineAdapter(fixture), laws, proof);
+    }
+
+    private static void verify(MachineAdapter adapter, String laws, String proof) {
+        new ConformanceRunner(NativeLoader.load(), adapter)
                 .verify(LAWS, bytes(laws), PROOF, bytes(proof), "Account", 42, 100, 20);
     }
 
@@ -243,7 +352,7 @@ final class AccountE2ETest {
 
         @SaulInit
         AccountService(long initial, long min) {
-            if (initial < min) throw new IllegalArgumentException("below_minimum");
+            if (initial < min) throw new BelowMinimum();
             balance = initial;
             minBalance = min;
         }
@@ -253,21 +362,32 @@ final class AccountE2ETest {
         public boolean isFrozen() { return frozen; }
 
         public void deposit(long amount) {
-            if (frozen) throw new IllegalStateException("account_frozen");
-            if (amount == 0) throw new IllegalArgumentException("zero_deposit");
+            if (frozen) throw new AccountRejection("FROZEN");
+            if (amount == 0) throw new AccountRejection("ZERO");
             balance += amount;
         }
 
         public void withdraw(long amount) {
-            if (frozen) throw new IllegalStateException("account_frozen");
-            if (balance - minBalance < amount) throw new IllegalArgumentException("insufficient_funds");
+            if (frozen) throw new AccountRejection("FROZEN");
+            if (balance - minBalance < amount) throw new AccountRejection("FUNDS");
             balance -= amount;
         }
 
         public void freeze() { frozen = true; }
     }
 
-    @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 4, maxSteps = 20, seed = 42)
+    @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 4, maxSteps = 20, seed = 42,
+            rejections = {
+                @SaulContract.Rejection(exception = BelowMinimum.class, reason = "below_minimum"),
+                @SaulContract.Rejection(action = "deposit", exception = AccountRejection.class,
+                        code = "ZERO", reason = "zero_deposit"),
+                @SaulContract.Rejection(action = "deposit", exception = AccountRejection.class,
+                        code = "FROZEN", reason = "account_frozen"),
+                @SaulContract.Rejection(action = "withdraw", exception = AccountRejection.class,
+                        code = "FROZEN", reason = "account_frozen"),
+                @SaulContract.Rejection(action = "withdraw", exception = AccountRejection.class,
+                        code = "FUNDS", reason = "insufficient_funds")
+            })
     static final class ScopedFixture {
         final Collection<List<String>> events = new ConcurrentLinkedQueue<>();
         final String failureStage;
@@ -340,18 +460,87 @@ final class AccountE2ETest {
         @Override public long getBalance() { throw new UnsupportedOperationException("balance read failed"); }
     }
 
-    @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 100, maxSteps = 20, seed = 42)
-    @SaulSubject
-    static final class HumanRejection extends AccountService {
-        @SaulInit
-        HumanRejection(long initial, long min) { super(initial, min); }
+    @SaulContract(rejections = {
+        @SaulContract.Rejection(action = "try_false", reason = "declined",
+                source = SaulContract.RejectionSource.FALSE_RETURN),
+        @SaulContract.Rejection(action = "try_empty", reason = "empty",
+                source = SaulContract.RejectionSource.EMPTY_RETURN)
+    })
+    public static final class Returns {
+        public long getBalance() { return 1; }
 
-        @Override public void withdraw(long amount) {
-            try {
-                super.withdraw(amount);
-            } catch (IllegalArgumentException | IllegalStateException rejected) {
-                throw new IllegalArgumentException("Withdrawal denied by the account service", rejected);
+        public void noop() {}
+
+        @SaulAction(value = "try_false", rejectOnFalse = true)
+        public boolean tryFalse() { return false; }
+
+        @SaulAction(value = "try_empty", rejectOnEmpty = true)
+        public java.util.Optional<Returns> tryEmpty() { return java.util.Optional.empty(); }
+    }
+
+    @SaulContract(rejections = {
+        @SaulContract.Rejection(reason = "declined", source = SaulContract.RejectionSource.FALSE_RETURN),
+        @SaulContract.Rejection(reason = "empty", source = SaulContract.RejectionSource.EMPTY_RETURN)
+    })
+    static final class InitReturns {
+        int declined;
+        int empty;
+        int accepted;
+
+        @SaulSubject(subjectType = Returns.class)
+        Object initialize(boolean accept, boolean useFalse) {
+            if (accept) {
+                accepted++;
+                return java.util.Optional.of(new Returns());
             }
+            if (useFalse) {
+                declined++;
+                return false;
+            }
+            empty++;
+            return java.util.Optional.empty();
+        }
+    }
+
+    static final class BelowMinimum extends IllegalArgumentException {
+        BelowMinimum() { super("Opening balance does not meet the minimum"); }
+    }
+
+    static final class AccountRejection extends IllegalArgumentException implements SaulRejectionCode {
+        private final String code;
+
+        AccountRejection(String code) {
+            super("Account operation denied");
+            this.code = code;
+        }
+
+        @Override public String rejectionCode() { return code; }
+    }
+
+    static final class WrongReason extends AccountService {
+        WrongReason(long initial, long min) { super(initial, min); }
+
+        @Override public void deposit(long amount) {
+            if (!frozen && amount == 0) throw new AccountRejection("FROZEN");
+            super.deposit(amount);
+        }
+    }
+
+    static final class CrashOnDeposit extends AccountService {
+        CrashOnDeposit(long initial, long min) { super(initial, min); }
+
+        @Override public void deposit(long amount) {
+            if (!frozen && amount == 0) throw new NullPointerException("deposit bug");
+            super.deposit(amount);
+        }
+    }
+
+    static final class WriteOnReject extends AccountService {
+        WriteOnReject(long initial, long min) { super(initial, min); }
+
+        @Override public void deposit(long amount) {
+            if (!frozen && amount == 0) balance++;
+            super.deposit(amount);
         }
     }
 
@@ -374,7 +563,7 @@ final class AccountE2ETest {
         FrozenBug(long initial, long min) { super(initial, min); }
 
         @Override public void withdraw(long amount) {
-            if (balance - minBalance < amount) throw new IllegalArgumentException("insufficient_funds");
+            if (balance - minBalance < amount) throw new AccountRejection("FUNDS");
             balance -= amount;
         }
     }
