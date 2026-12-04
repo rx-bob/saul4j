@@ -1,5 +1,6 @@
 package dev.saul4j;
 
+import dev.saul4j.generated.AccountAdapter;
 import dev.saul4j.internal.ConformanceRunner;
 import dev.saul4j.internal.MachineAdapter;
 import dev.saul4j.internal.NativeLoader;
@@ -7,6 +8,7 @@ import dev.saul4j.junit.SaulExtension;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Proxy;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.ArrayList;
@@ -205,6 +207,17 @@ final class AccountE2ETest {
         assertThrows(UnsupportedOperationException.class,
                 () -> ((List<?>) violation.getBestTrace().get("init_args")).clear());
         assertNull(error.getCause());
+    }
+
+    @Test
+    void generatedAccountReportsTheSameSwappedSnapshotAsTheAnnotationBinding() {
+        SaulVerifier.verify(new GeneratedAccount(false));
+        SaulViolation expected = conformanceFailure(SwappedBalance.class).getViolation();
+        SaulViolation actual = SaulVerifier.assertViolation(new GeneratedAccount(true), expected.getIdentity()::equals);
+        assertEquals(List.of("balance"), actual.getFieldPath());
+        assertEquals(expected.getExpected(), actual.getExpected());
+        assertEquals(expected.getActual(), actual.getActual());
+        assertEquals(expected.getBestTrace(), actual.getBestTrace());
     }
 
     @Test
@@ -422,6 +435,56 @@ final class AccountE2ETest {
 
     private static byte[] bytes(String value) {
         return value.getBytes(StandardCharsets.UTF_8);
+    }
+
+    @SaulContract(laws = LAWS, proof = PROOF, machine = "Account", traces = 100, maxSteps = 20, seed = 42)
+    static final class GeneratedAccount implements AccountAdapter<AccountService> {
+        private final boolean swapSnapshot;
+
+        GeneratedAccount(boolean swapSnapshot) {
+            this.swapSnapshot = swapSnapshot;
+        }
+
+        @Override public SaulTransition<AccountService> initialize(InitArgs args, SaulReplayScope scope) {
+            long initial = args.initial().longValueExact();
+            long min = args.min().longValueExact();
+            if (initial < min) return SaulTransition.rejected("below_minimum");
+            return SaulTransition.accepted(new AccountService(initial, min));
+        }
+
+        @Override public SaulTransition<AccountService> deposit(AccountService subject, DepositArgs args) {
+            if (subject.frozen) return SaulTransition.rejected("account_frozen");
+            if (args.amount().signum() == 0) return SaulTransition.rejected("zero_deposit");
+            subject.deposit(args.amount().longValueExact());
+            return SaulTransition.accepted(subject);
+        }
+
+        @Override public SaulTransition<AccountService> withdraw(AccountService subject, WithdrawArgs args) {
+            if (subject.frozen) return SaulTransition.rejected("account_frozen");
+            long amount = args.amount().longValueExact();
+            if (subject.balance - subject.minBalance < amount) return SaulTransition.rejected("insufficient_funds");
+            subject.withdraw(amount);
+            return SaulTransition.accepted(subject);
+        }
+
+        @Override public SaulTransition<AccountService> freeze(AccountService subject) {
+            subject.freeze();
+            return SaulTransition.accepted(subject);
+        }
+
+        @Override public Observation observe(AccountService subject) {
+            return State.builder()
+                    .balance(BigInteger.valueOf(swapSnapshot ? subject.minBalance : subject.balance))
+                    .minBalance(BigInteger.valueOf(swapSnapshot ? subject.balance : subject.minBalance))
+                    .frozen(subject.frozen)
+                    .build();
+        }
+    }
+
+    static final class SwappedBalance extends AccountService {
+        SwappedBalance(long initial, long min) { super(initial, min); }
+        @Override public long getBalance() { return minBalance; }
+        @Override public long getMinBalance() { return balance; }
     }
 
     static class AccountService {

@@ -3,6 +3,8 @@ package dev.saul4j;
 import dev.saul4j.internal.ConformanceRunner;
 import dev.saul4j.internal.MachineAdapter;
 import dev.saul4j.internal.NativeLoader;
+import dev.saul4j.internal.ReplayBinding;
+import dev.saul4j.internal.TypedMachineBinding;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Method;
@@ -49,8 +51,15 @@ public final class SaulVerifier {
         byte[] laws = load(fixture, contract.laws());
         String proofName = contract.proof().isEmpty() ? null : contract.proof();
         byte[] proof = proofName == null ? null : load(fixture, proofName);
-        MachineAdapter adapter;
-        if (hasFactory(fixture)) {
+        ReplayBinding adapter;
+        if (instance instanceof SaulTypedMachine<?>) {
+            SaulTypedMachine<?> typed = (SaulTypedMachine<?>) instance;
+            if (!contract.machine().equals(typed.machineName())) {
+                throw new SaulVerificationException("Generated adapter for " + typed.machineName()
+                        + " cannot verify machine " + contract.machine());
+            }
+            adapter = new TypedMachineBinding(typed);
+        } else if (hasFactory(fixture)) {
             if (instance == null) {
                 throw new SaulVerificationException("A @SaulSubject factory requires a fixture instance");
             }

@@ -4,6 +4,7 @@ package dev.saul4j.internal;
 public interface NativeBackend {
     long bundleCompile(byte[] lawsName, byte[] lawsSource, byte[] proofName, byte[] proofSource);
     byte[] bundleVerify(long bundle);
+    byte[] machineDescribe(long bundle, byte[] machine);
     byte[] machineInit(long bundle, byte[] machine, byte[] args);
     byte[] machineStep(long bundle, byte[] machine, byte[] state, byte[] action);
     byte[] machineGenerateTraces(long bundle, byte[] machine, long seed, int count, int maxSteps);

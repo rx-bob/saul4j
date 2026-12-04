@@ -13,9 +13,13 @@ import java.util.function.Predicate;
 
 public final class ConformanceRunner {
     private final NativeBackend backend;
-    private final MachineAdapter adapter;
+    private final ReplayBinding adapter;
 
     public ConformanceRunner(NativeBackend backend, MachineAdapter adapter) {
+        this(backend, (ReplayBinding) adapter);
+    }
+
+    public ConformanceRunner(NativeBackend backend, ReplayBinding adapter) {
         this.backend = Objects.requireNonNull(backend);
         this.adapter = Objects.requireNonNull(adapter);
     }

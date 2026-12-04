@@ -1,0 +1,14 @@
+require "LAWS"
+
+implement Router
+  def init(primary_account: Nat, index_account: Nat) : StepResult(Router)
+    primary = Option.some(Route.new(topic: Topic.first, account: primary_account))
+    reverse_index = Option.some(Route.new(topic: Topic.second, account: index_account))
+    StepResult.accepted(Router.new(primary: primary, reverse_index: reverse_index))
+  end
+
+  on route(topic: Topic, account: Nat) do
+    entry = Option.some(Route.new(topic: topic, account: account))
+    self.with(primary: entry, reverse_index: entry)
+  end
+end

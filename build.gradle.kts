@@ -66,6 +66,24 @@ tasks.jar {
     manifest.attributes["Multi-Release"] = "true"
 }
 
+fun generateTestAdapter(machine: String) = tasks.register<JavaExec>("generate${machine}Adapter") {
+    val laws = layout.projectDirectory.file("src/test/resources/contracts/$machine.laws.saul")
+    val proof = layout.projectDirectory.file("src/test/resources/contracts/$machine.proof.saul")
+    val output = layout.buildDirectory.dir("generated/saul/test/$machine")
+    inputs.files(laws, proof).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(output)
+    classpath = files(tasks.jar)
+    mainClass.set("dev.saul4j.codegen.ContractGenerator")
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    args("--laws", laws.asFile.absolutePath, "--proof", proof.asFile.absolutePath, "--machine", machine,
+        "--package", "dev.saul4j.generated", "--output", output.get().asFile.absolutePath)
+    doFirst { delete(output) }
+}
+
+for (machine in listOf("Account", "Router")) {
+    sourceSets.test.get().java.srcDir(generateTestAdapter(machine))
+}
+
 fun Test.withPackagedNativeLibrary() {
     dependsOn(tasks.jar)
     useJUnitPlatform()

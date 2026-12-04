@@ -1,0 +1,76 @@
+package dev.saul4j.codegen;
+
+import dev.saul4j.internal.JsonCodec;
+import dev.saul4j.internal.NativeBackend;
+import dev.saul4j.internal.NativeLoader;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+
+/** Generates a Java 11 adapter from the native description of a verified machine. */
+public final class ContractGenerator {
+    private ContractGenerator() {}
+
+    /**
+     * Entry point for build tools. Pass --laws, optional --proof, --machine, --package and --output.
+     * The output argument is a Java source root.
+     */
+    public static void main(String[] args) throws IOException {
+        if (args.length % 2 != 0) throw usage();
+        Map<String, String> options = new LinkedHashMap<>();
+        Set<String> names = Set.of("--laws", "--proof", "--machine", "--package", "--output");
+        for (int i = 0; i < args.length; i += 2) {
+            if (!names.contains(args[i]) || options.putIfAbsent(args[i], args[i + 1]) != null) throw usage();
+        }
+        String proof = options.get("--proof");
+        generate(Path.of(required(options, "--laws")), proof == null ? null : Path.of(proof),
+                required(options, "--machine"), required(options, "--package"), Path.of(required(options, "--output")));
+    }
+
+    /** Writes the generated Java source and returns its path. */
+    public static Path generate(Path laws, Path proof, String machine, String packageName, Path output)
+            throws IOException {
+        MachineSchema schema;
+        try {
+            packageName = MachineSchema.packageName(packageName);
+            NativeBackend backend = NativeLoader.load();
+            long bundle = backend.bundleCompile(bytes(laws.toString()), Files.readAllBytes(laws),
+                    proof == null ? null : bytes(proof.toString()), proof == null ? null : Files.readAllBytes(proof));
+            if (bundle == 0) throw new IllegalArgumentException("libsaul could not allocate a contract bundle");
+            try {
+                Object result = JsonCodec.parse(backend.bundleVerify(bundle));
+                if (!(result instanceof Map<?, ?>) || !Boolean.TRUE.equals(((Map<?, ?>) result).get("ok"))) {
+                    throw new IllegalArgumentException("contract verification failed " + JsonCodec.writeString(result));
+                }
+                schema = MachineSchema.read(JsonCodec.parse(backend.machineDescribe(bundle, bytes(machine))));
+            } finally {
+                backend.bundleFree(bundle);
+            }
+        } catch (IllegalArgumentException failure) {
+            throw new IllegalArgumentException(laws + " (" + machine + "): " + failure.getMessage(), failure);
+        }
+        Path target = output.resolve(packageName.replace('.', '/')).resolve(schema.interfaceName + ".java");
+        Files.createDirectories(target.getParent());
+        Files.writeString(target, JavaSource.render(schema, packageName), StandardCharsets.UTF_8);
+        return target;
+    }
+
+    private static byte[] bytes(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String required(Map<String, String> options, String key) {
+        String value = options.get(key);
+        if (value == null || value.isEmpty()) throw usage();
+        return value;
+    }
+
+    private static IllegalArgumentException usage() {
+        return new IllegalArgumentException("Usage: ContractGenerator --laws FILE [--proof FILE] --machine NAME"
+                + " --package PACKAGE --output DIRECTORY");
+    }
+}

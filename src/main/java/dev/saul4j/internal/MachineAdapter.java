@@ -27,7 +27,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** Caches Java method handles and adapts Java objects to the libsaul machine wire model. */
-public final class MachineAdapter {
+public final class MachineAdapter implements ReplayBinding {
     private final Class<?> subjectType;
     private final InitCall init;
     private final Map<String, List<ActionCall>> actions;
@@ -76,7 +76,7 @@ public final class MachineAdapter {
         return initialize(initArgs, null);
     }
 
-    StepResult initialize(List<?> initArgs, SaulReplayScope scope) throws Throwable {
+    @Override public StepResult initialize(List<?> initArgs, SaulReplayScope scope) throws Throwable {
         List<?> args = initArgs == null ? Collections.emptyList() : initArgs;
         Object[] converted = init.arguments(args, scope);
         final Object value;
@@ -103,7 +103,7 @@ public final class MachineAdapter {
     }
 
     /** Invokes action against subject. Void mutators retain subject; value methods replace it. */
-    public StepResult step(Object subject, String actionName, List<?> actionArgs) throws Throwable {
+    @Override public StepResult step(Object subject, String actionName, List<?> actionArgs) throws Throwable {
         if (subject == null || !subjectType.isInstance(subject)) throw new IllegalArgumentException("subject has wrong type");
         List<ActionCall> candidates = actions.get(actionName);
         if (candidates == null) throw new IllegalArgumentException("no Java action bound for '" + actionName + "'");
@@ -139,21 +139,11 @@ public final class MachineAdapter {
     }
 
     /** Extracts requested .saul fields into a deterministic state object. */
-    public Map<String, Object> state(Object subject, Collection<String> fieldNames) throws Throwable {
+    @Override public Map<String, Object> state(Object subject, Collection<String> fieldNames) throws Throwable {
         if (subject == null || !subjectType.isInstance(subject)) throw new IllegalArgumentException("subject has wrong type");
         Map<String, Object> state = new LinkedHashMap<String, Object>();
         for (String name : fieldNames) state.put(name, reader(name).invoke(subject));
         return state;
-    }
-
-    /** Encodes the host result for the portable replay session. */
-    byte[] observation(StepResult result, Object previous, Collection<String> fieldNames) throws Throwable {
-        Map<String, Object> observation = new LinkedHashMap<>();
-        observation.put("status", result.getStatus());
-        Object subject = result.isAccepted() ? result.getState() : previous;
-        if (subject != null) observation.put("state", state(subject, fieldNames));
-        if (result.portableReason != null) observation.put("reason", result.portableReason);
-        return JsonCodec.write(observation);
     }
 
     private StepResult exceptionRejection(String action, Throwable failure) throws Throwable {
@@ -421,7 +411,7 @@ public final class MachineAdapter {
 
         public static StepResult accepted(Object state) { return new StepResult("accepted", state, null, null, null); }
         public static StepResult rejected(String reason) { return rejected(reason, null, null); }
-        private static StepResult rejected(String reason, String portableReason, Throwable cause) {
+        static StepResult rejected(String reason, String portableReason, Throwable cause) {
             return new StepResult("rejected", null, reason, portableReason, cause);
         }
 
@@ -429,6 +419,7 @@ public final class MachineAdapter {
         public boolean isAccepted() { return "accepted".equals(status); }
         public Object getState() { return state; }
         public String getReason() { return reason; }
+        String getPortableReason() { return portableReason; }
         Throwable getCause() { return cause; }
     }
 }

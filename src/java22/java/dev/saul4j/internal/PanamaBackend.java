@@ -21,6 +21,7 @@ final class PanamaBackend implements NativeBackend {
         static final MethodHandle COMPILE = bind("bundle_compile", FunctionDescriptor.of(
                 ValueLayout.ADDRESS, BYTES, BYTES, BYTES, BYTES));
         static final MethodHandle VERIFY = result("bundle_verify", ValueLayout.ADDRESS);
+        static final MethodHandle DESCRIBE = result("machine_describe", ValueLayout.ADDRESS, BYTES);
         static final MethodHandle INIT = result("machine_init", ValueLayout.ADDRESS, BYTES, BYTES);
         static final MethodHandle STEP = result("machine_step", ValueLayout.ADDRESS, BYTES, BYTES, BYTES);
         static final MethodHandle TRACES = result("machine_generate_traces",
@@ -104,6 +105,13 @@ final class PanamaBackend implements NativeBackend {
     @Override public byte[] bundleVerify(long bundle) {
         try (Arena arena = Arena.ofConfined()) {
             return copy((MemorySegment) invoke(Functions.VERIFY, arena, MemorySegment.ofAddress(bundle)));
+        }
+    }
+
+    @Override public byte[] machineDescribe(long bundle, byte[] machine) {
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(Functions.DESCRIBE, arena, MemorySegment.ofAddress(bundle),
+                    bytes(arena, machine)));
         }
     }
 

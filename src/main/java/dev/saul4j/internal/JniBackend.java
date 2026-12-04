@@ -7,6 +7,7 @@ public final class JniBackend implements NativeBackend {
 
     @Override public native long bundleCompile(byte[] lawsName, byte[] lawsSource, byte[] proofName, byte[] proofSource);
     @Override public native byte[] bundleVerify(long bundle);
+    @Override public native byte[] machineDescribe(long bundle, byte[] machine);
     @Override public native byte[] machineInit(long bundle, byte[] machine, byte[] args);
     @Override public native byte[] machineStep(long bundle, byte[] machine, byte[] state, byte[] action);
     @Override public native byte[] machineGenerateTraces(long bundle, byte[] machine, long seed, int count, int maxSteps);

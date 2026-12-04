@@ -1,0 +1,16 @@
+type Topic
+  first
+  second
+end
+
+record Route
+  field topic: Topic
+  field account: Nat
+end
+
+machine Router
+  field primary: Option(Route)
+  field reverse_index: Option(Route)
+  init(primary_account: Nat, index_account: Nat)
+  action route(topic: Topic, account: Nat)
+end
