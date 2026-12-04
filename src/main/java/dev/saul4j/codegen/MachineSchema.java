@@ -1,5 +1,6 @@
 package dev.saul4j.codegen;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -127,7 +128,7 @@ final class MachineSchema {
             Map<?, ?> node = node(id, null);
             switch (text(node.get("kind"))) {
                 case "scalar":
-                    return ValueType.scalar(text(node.get("name")));
+                    return ValueType.scalar(text(node.get("name")), node.get("bounds"));
                 case "record":
                 case "sum":
                     return declaration(id, List.of());
@@ -265,6 +266,9 @@ final class MachineSchema {
         final String javaType;
         final String nameSuffix;
         final String kind;
+        String scalarName;
+        BigInteger lower;
+        BigInteger upper;
         ValueType keyType;
         ValueType valueType;
         List<Member> fields = List.of();
@@ -277,14 +281,39 @@ final class MachineSchema {
             this.kind = kind;
         }
 
-        static ValueType scalar(String name) {
+        static ValueType scalar(String name, Object rawBounds) {
+            String javaType;
             switch (name) {
                 case "Nat":
-                case "Int": return new ValueType(name, "BigInteger", name, "scalar");
-                case "Bool": return new ValueType(name, "Boolean", name, "scalar");
-                case "Symbol": return new ValueType(name, "String", name, "scalar");
+                case "Int": javaType = "BigInteger"; break;
+                case "Bool": javaType = "Boolean"; break;
+                case "Symbol": javaType = "String"; break;
                 default: throw new IllegalArgumentException("unsupported scalar type " + name);
             }
+            BigInteger lower = null;
+            BigInteger upper = null;
+            if (rawBounds != null) {
+                if (!name.equals("Nat") && !name.equals("Int")) {
+                    throw new IllegalArgumentException("only integer types can have bounds");
+                }
+                Map<?, ?> bounds = object(rawBounds);
+                lower = exactInteger(bounds.get("lower"));
+                upper = exactInteger(bounds.get("upper"));
+                if (lower.compareTo(upper) > 0 || (name.equals("Nat") && lower.signum() < 0)) {
+                    throw new IllegalArgumentException("invalid " + name + " bounds");
+                }
+            }
+            String label = lower == null ? name : name + "(" + lower + ".." + upper + ")";
+            String suffix = lower == null ? name : name + endpointSuffix(lower) + "To" + endpointSuffix(upper);
+            ValueType type = new ValueType(label, javaType, suffix, "scalar");
+            type.scalarName = name;
+            type.lower = lower;
+            type.upper = upper;
+            return type;
+        }
+
+        private static String endpointSuffix(BigInteger value) {
+            return value.signum() < 0 ? "Minus" + value.abs() : value.toString();
         }
 
         boolean isEnum() {
@@ -344,6 +373,12 @@ final class MachineSchema {
     private static String text(Object value) {
         if (!(value instanceof String)) throw new IllegalArgumentException("expected a schema string");
         return (String) value;
+    }
+
+    private static BigInteger exactInteger(Object value) {
+        if (value instanceof BigInteger) return (BigInteger) value;
+        if (value instanceof Long) return BigInteger.valueOf((Long) value);
+        throw new IllegalArgumentException("expected an exact schema integer");
     }
 
     private static int integer(Object value) {

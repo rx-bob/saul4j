@@ -245,8 +245,20 @@ final class JavaSource {
         line("");
         open("private static BigInteger _integer(Object value)");
         line("if (value instanceof BigInteger) return (BigInteger) value;");
-        line("if (value instanceof Long) return BigInteger.valueOf((Long) value);");
+        line("if (value instanceof Long || value instanceof Integer || value instanceof Short || value instanceof Byte)");
+        indentation++;
+        line("return BigInteger.valueOf(((Number) value).longValue());");
+        indentation--;
         line("throw new IllegalArgumentException(\"Expected an integer\");");
+        close();
+        line("");
+        open("private static BigInteger _boundedInteger(Object value, String lower, String upper)");
+        line("BigInteger integer = _integer(value);");
+        line("if (integer.compareTo(new BigInteger(lower)) < 0 || integer.compareTo(new BigInteger(upper)) > 0)");
+        indentation++;
+        line("throw new IllegalArgumentException(\"Integer is outside \" + lower + \"..\" + upper);");
+        indentation--;
+        line("return integer;");
         close();
         line("");
         open("private static void _requireArgs(List<?> values, int count)");
@@ -303,9 +315,14 @@ final class JavaSource {
 
     private static String read(ValueType type, String expression) {
         if (!type.kind.equals("scalar")) return "_read" + type.javaType + "(" + expression + ")";
-        switch (type.sourceName) {
+        switch (type.scalarName) {
             case "Nat":
-            case "Int": return "_integer(" + expression + ")";
+            case "Int":
+                if (type.lower != null) {
+                    return "_boundedInteger(" + expression + ", " + literal(type.lower.toString())
+                            + ", " + literal(type.upper.toString()) + ")";
+                }
+                return "_integer(" + expression + ")";
             case "Bool": return "(Boolean) " + expression;
             case "Symbol": return "(String) _object(" + expression + ").get(\"$sym\")";
             default: throw new IllegalArgumentException("unsupported scalar " + type.sourceName);
@@ -314,7 +331,7 @@ final class JavaSource {
 
     private static String write(ValueType type, String expression) {
         if (!type.kind.equals("scalar")) return "_write" + type.javaType + "(" + expression + ")";
-        if (type.sourceName.equals("Symbol")) return "Map.of(\"$sym\", " + expression + ")";
+        if (type.scalarName.equals("Symbol")) return "Map.of(\"$sym\", " + expression + ")";
         return expression;
     }
 

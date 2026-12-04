@@ -32,7 +32,8 @@ val libsaul = file(providers.gradleProperty("libsaulDir").getOrElse("../libsaul"
 tasks.processTestResources {
     from(libsaul.resolve("tests/fixtures")) {
         include("ProviderQuotaRouter.laws.saul", "ProviderQuotaRouter.proof.saul",
-            "FiniteTopicRouter.laws.saul", "FiniteTopicRouter.proof.saul")
+            "FiniteTopicRouter.laws.saul", "FiniteTopicRouter.proof.saul",
+            "BoundedQuota.laws.saul", "BoundedQuota.proof.saul")
         into("contracts")
     }
 }
@@ -85,7 +86,9 @@ for (machine in listOf("Account", "Router")) {
     sourceSets.test.get().java.srcDir(generateTestAdapter(machine))
 }
 
-sourceSets.test.get().java.srcDir(generateTestAdapter("FiniteTopicRouter", libsaul.resolve("tests/fixtures")))
+for (machine in listOf("FiniteTopicRouter", "BoundedQuota")) {
+    sourceSets.test.get().java.srcDir(generateTestAdapter(machine, libsaul.resolve("tests/fixtures")))
+}
 
 fun Test.withPackagedNativeLibrary() {
     dependsOn(tasks.jar)
