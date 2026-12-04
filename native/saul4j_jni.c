@@ -103,6 +103,58 @@ JNIEXPORT jbyteArray JNICALL JNI_METHOD(machineGenerateTraces)(JNIEnv *env, jobj
     return read ? copy_output(env, output) : NULL;
 }
 
+JNIEXPORT jlong JNICALL JNI_METHOD(replayStart)(JNIEnv *env, jobject self,
+    jlong bundle, jbyteArray machine) {
+    (void)self;
+    Input input = {.array = machine};
+    SaulReplay *replay = NULL;
+    if (read_inputs(env, &input, 1)) {
+        replay = saul_replay_start((SaulBundle *)(intptr_t)bundle, input.bytes);
+    }
+    release_inputs(env, &input, 1);
+    return (jlong)(intptr_t)replay;
+}
+
+static jbyteArray replay_call(JNIEnv *env, jlong replay, jbyteArray json,
+    SaulBytes (*operation)(SaulReplay *, SaulBytes)) {
+    Input input = {.array = json};
+    bool read = read_inputs(env, &input, 1);
+    SaulBytes output = {0};
+    if (read) output = operation((SaulReplay *)(intptr_t)replay, input.bytes);
+    release_inputs(env, &input, 1);
+    return read ? copy_output(env, output) : NULL;
+}
+
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(replayBeginInit)(JNIEnv *env, jobject self,
+    jlong replay, jbyteArray args) {
+    (void)self;
+    return replay_call(env, replay, args, saul_replay_begin_init);
+}
+
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(replayFinishInit)(JNIEnv *env, jobject self,
+    jlong replay, jbyteArray observation) {
+    (void)self;
+    return replay_call(env, replay, observation, saul_replay_finish_init);
+}
+
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(replayBeginAction)(JNIEnv *env, jobject self,
+    jlong replay, jbyteArray action) {
+    (void)self;
+    return replay_call(env, replay, action, saul_replay_begin_action);
+}
+
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(replayFinishAction)(JNIEnv *env, jobject self,
+    jlong replay, jbyteArray observation) {
+    (void)self;
+    return replay_call(env, replay, observation, saul_replay_finish_action);
+}
+
+JNIEXPORT void JNICALL JNI_METHOD(replayFree)(JNIEnv *env, jobject self, jlong replay) {
+    (void)env;
+    (void)self;
+    saul_replay_free((SaulReplay *)(intptr_t)replay);
+}
+
 JNIEXPORT jlong JNICALL JNI_METHOD(shrinkerStart)(JNIEnv *env, jobject self,
     jlong bundle, jbyteArray machine, jbyteArray trace) {
     (void)self;

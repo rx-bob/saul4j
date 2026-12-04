@@ -1,10 +1,14 @@
 package dev.saul4j;
 
+import dev.saul4j.internal.JsonCodec;
 import dev.saul4j.internal.NativeBackend;
 import dev.saul4j.internal.NativeLoader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -18,12 +22,12 @@ final class NativeBackendTest {
             NativeBackend automatic = NativeLoader.load();
             assertEquals(Runtime.version().feature() >= 22 ? "PanamaBackend" : "JniBackend",
                     automatic.getClass().getSimpleName());
-            exercise(automatic);
+            Map<?, ?> verdict = exercise(automatic);
             if (Runtime.version().feature() >= 22) {
                 System.setProperty("saul4j.backend", "jni");
                 NativeBackend jni = NativeLoader.load();
                 assertEquals("JniBackend", jni.getClass().getSimpleName());
-                exercise(jni);
+                assertEquals(verdict, exercise(jni));
             }
         } finally {
             if (previous == null) System.clearProperty("saul4j.backend");
@@ -31,7 +35,7 @@ final class NativeBackendTest {
         }
     }
 
-    private static void exercise(NativeBackend backend) throws IOException {
+    private static Map<?, ?> exercise(NativeBackend backend) throws IOException {
         byte[] machine = bytes("Account");
         long bundle = backend.bundleCompile(bytes("Account.laws.saul"), contract("laws"),
                 bytes("Account.proof.saul"), contract("proof"));
@@ -66,9 +70,55 @@ final class NativeBackendTest {
             } finally {
                 backend.shrinkerFree(shrinker);
             }
+            return exerciseReplay(backend, bundle, machine);
         } finally {
             backend.bundleFree(bundle);
         }
+    }
+
+    private static Map<?, ?> exerciseReplay(NativeBackend backend, long bundle, byte[] machine) {
+        long replay = backend.replayStart(bundle, machine);
+        assertNotEquals(0, replay);
+        Map<?, ?> mismatch;
+        byte[] initArgs = bytes("[100,20]");
+        byte[] state = bytes("{\"status\":\"accepted\",\"state\":"
+                + "{\"balance\":100,\"min_balance\":20,\"frozen\":false}}");
+        try {
+            Map<?, ?> begin = result(backend.replayBeginInit(replay, initArgs));
+            assertEquals(true, begin.get("ok"));
+            assertEquals(Set.of("balance", "min_balance", "frozen"),
+                    Set.copyOf((List<?>) begin.get("state_fields")));
+            assertEquals("matched", result(backend.replayFinishInit(replay, state)).get("kind"));
+            assertEquals(true, result(backend.replayBeginAction(replay,
+                    bytes("{\"name\":\"withdraw\",\"args\":[80]}"))).get("ok"));
+            mismatch = result(backend.replayFinishAction(replay, bytes("{\"status\":\"accepted\",\"state\":"
+                    + "{\"balance\":21,\"min_balance\":20,\"frozen\":false}}")));
+            assertEquals(true, mismatch.get("ok"));
+            assertEquals("field_mismatch", mismatch.get("kind"));
+            assertEquals("withdraw", mismatch.get("action"));
+            assertEquals(List.of("balance"), mismatch.get("field_path"));
+            assertEquals(20L, mismatch.get("expected"));
+            assertEquals(21L, mismatch.get("actual"));
+        } finally {
+            backend.replayFree(replay);
+        }
+
+        long next = backend.replayStart(bundle, machine);
+        assertNotEquals(0, next);
+        try {
+            assertEquals(true, result(backend.replayBeginInit(next, bytes("[1,20]"))).get("ok"));
+            Map<?, ?> unexpectedAcceptance = result(backend.replayFinishInit(next, state));
+            assertEquals("status_mismatch", unexpectedAcceptance.get("kind"));
+            assertEquals("rejected", unexpectedAcceptance.get("expected"));
+            assertEquals("accepted", unexpectedAcceptance.get("actual"));
+        } finally {
+            backend.replayFree(next);
+        }
+        return mismatch;
+    }
+
+    private static Map<?, ?> result(byte[] data) {
+        return (Map<?, ?>) JsonCodec.parse(data);
     }
 
     private static byte[] contract(String role) throws IOException {

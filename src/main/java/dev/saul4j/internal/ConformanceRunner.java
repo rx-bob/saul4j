@@ -2,8 +2,8 @@ package dev.saul4j.internal;
 
 import dev.saul4j.SaulConformanceException;
 import dev.saul4j.SaulVerificationException;
-import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -34,7 +34,7 @@ public final class ConformanceRunner {
             }
             for (Object value : array(batch.get("traces"))) {
                 Map<String, Object> trace = object(value);
-                Divergence failure = replay(trace);
+                Divergence failure = replay(bundle, machineName, trace);
                 if (failure != null) {
                     throw shrink(bundle, machineName, trace, failure);
                 }
@@ -55,11 +55,11 @@ public final class ConformanceRunner {
                     if (proposal.length == 0) break;
                     Map<String, Object> proposalTrace = object(JsonCodec.parse(proposal));
                     if (proposalTrace.containsKey("error")) break;
-                    Divergence candidate = replay(proposalTrace);
+                    Divergence candidate = replay(bundle, machine, proposalTrace);
                     backend.shrinkerReport(shrinker, candidate != null);
                 }
                 Map<String, Object> candidate = object(JsonCodec.parse(backend.shrinkerBest(shrinker)));
-                Divergence shrunk = candidate.containsKey("error") ? null : replay(candidate);
+                Divergence shrunk = candidate.containsKey("error") ? null : replay(bundle, machine, candidate);
                 if (shrunk != null) {
                     best = candidate;
                     failure = shrunk;
@@ -71,86 +71,85 @@ public final class ConformanceRunner {
         return new SaulConformanceException(
                 "Java conformance diverged at " + failure.location
                 + "\nTrace: " + JsonCodec.writeString(best)
-                + "\nExpected: " + JsonCodec.writeString(failure.expected)
-                + "\nActual: " + failure.actual, failure.cause);
+                + "\nExpected: " + JsonCodec.writeString(failure.verdict.get("expected"))
+                + "\nActual: " + JsonCodec.writeString(failure.verdict.get("actual"))
+                + "\nVerdict: " + JsonCodec.writeString(failure.verdict), failure.cause);
     }
 
-    private Divergence replay(Map<String, Object> trace) {
-        List<?> args = array(trace.get("init_args"));
-        Map<String, Object> expected = object(trace.get("init_result"));
-        Object subject;
+    private Divergence replay(long bundle, byte[] machine, Map<String, Object> trace) {
+        long replay = backend.replayStart(bundle, machine);
+        if (replay == 0) throw new SaulVerificationException("libsaul could not start a replay session");
         try {
-            MachineAdapter.StepResult actual = adapter.initialize(args);
-            Divergence mismatch = compare("init", expected, actual);
-            if (mismatch != null) return mismatch;
-            if (!actual.isAccepted()) return null;
-            subject = actual.getState();
-        } catch (Throwable failure) {
-            return Divergence.exception("init", expected, failure);
+            return replayTrace(replay, trace);
+        } finally {
+            backend.replayFree(replay);
         }
+    }
+
+    private Divergence replayTrace(long replay, Map<String, Object> trace) {
+        List<?> args = array(trace.get("init_args"));
+        Map<String, Object> started = replayResponse("begin init",
+                backend.replayBeginInit(replay, JsonCodec.write(args)));
+        List<String> fields = new ArrayList<>();
+        for (Object field : array(started.get("state_fields"))) {
+            fields.add((String) field);
+        }
+        MachineAdapter.StepResult actual;
+        byte[] observation;
+        try {
+            actual = adapter.initialize(args);
+            observation = adapter.observation(actual, fields);
+        } catch (Throwable crash) {
+            return finishInit(replay, JsonCodec.write(Map.of("status", "host_crash")), crash);
+        }
+        Divergence mismatch = finishInit(replay, observation, actual.getCause());
+        if (mismatch != null || !actual.isAccepted()) return mismatch;
+        Object subject = actual.getState();
 
         int index = 0;
         for (Object value : array(trace.get("steps"))) {
             Map<String, Object> step = object(value);
             Map<String, Object> action = object(step.get("action"));
-            expected = object(step.get("expected"));
             String name = (String) action.get("name");
             String location = "step " + (++index) + " (" + name + ")";
+            List<?> actionArgs = array(action.get("args"));
+            replayResponse("begin " + location, backend.replayBeginAction(replay, JsonCodec.write(action)));
             try {
-                MachineAdapter.StepResult actual = adapter.step(subject, name, array(action.get("args")));
-                Divergence mismatch = compare(location, expected, actual);
-                if (mismatch != null) return mismatch;
-                if (actual.isAccepted()) subject = actual.getState();
-            } catch (Throwable failure) {
-                return Divergence.exception(location, expected, failure);
+                actual = adapter.step(subject, name, actionArgs);
+                observation = adapter.observation(actual, fields);
+            } catch (Throwable crash) {
+                return finishAction(replay, location, JsonCodec.write(Map.of("status", "host_crash")), crash);
             }
+            mismatch = finishAction(replay, location, observation, actual.getCause());
+            if (mismatch != null) return mismatch;
+            if (actual.isAccepted()) subject = actual.getState();
         }
         return null;
     }
 
-    private Divergence compare(String location, Map<String, Object> expected,
-                               MachineAdapter.StepResult actual) throws Throwable {
-        if (!actual.getStatus().equals(expected.get("status"))) {
-            return new Divergence(location, expected,
-                    actual.getStatus() + (actual.getReason() == null ? "" : " (" + actual.getReason() + ")"), null);
-        }
-        if (actual.isAccepted()) {
-            Map<String, Object> expectedState = object(expected.get("state"));
-            Map<String, Object> actualState = adapter.state(actual.getState(), expectedState.keySet());
-            if (!sameValue(expectedState, actualState)) {
-                return new Divergence(location, expected, JsonCodec.writeString(actualState), null);
-            }
-        }
-        return null;
+    private Divergence finishInit(long replay, byte[] observation, Throwable cause) {
+        return verdict("init", backend.replayFinishInit(replay, observation), cause);
     }
 
-    private static boolean sameValue(Object expected, Object actual) {
-        if (expected instanceof Number && actual instanceof Number) {
-            try {
-                return new BigInteger(expected.toString()).equals(new BigInteger(actual.toString()));
-            } catch (NumberFormatException nonInteger) {
-                return false;
-            }
+    private Divergence finishAction(long replay, String location, byte[] observation, Throwable cause) {
+        return verdict(location, backend.replayFinishAction(replay, observation), cause);
+    }
+
+    private static Divergence verdict(String location, byte[] response, Throwable cause) {
+        Map<String, Object> verdict = replayResponse("finish " + location, response);
+        return "matched".equals(verdict.get("kind")) ? null : new Divergence(location, verdict, cause);
+    }
+
+    private static Map<String, Object> replayResponse(String operation, byte[] response) {
+        if (response == null || response.length == 0) {
+            throw new SaulVerificationException("Native replay failed during " + operation + ": empty response");
         }
-        if (expected instanceof Map<?, ?> && actual instanceof Map<?, ?>) {
-            Map<?, ?> left = (Map<?, ?>) expected;
-            Map<?, ?> right = (Map<?, ?>) actual;
-            if (!left.keySet().equals(right.keySet())) return false;
-            for (Object key : left.keySet()) {
-                if (!sameValue(left.get(key), right.get(key))) return false;
-            }
-            return true;
+        Map<String, Object> result = object(JsonCodec.parse(response));
+        if (!Boolean.TRUE.equals(result.get("ok"))) {
+            throw new SaulVerificationException("Native replay failed during " + operation + ": "
+                    + JsonCodec.writeString(result));
         }
-        if (expected instanceof List<?> && actual instanceof List<?>) {
-            List<?> left = (List<?>) expected;
-            List<?> right = (List<?>) actual;
-            if (left.size() != right.size()) return false;
-            for (int i = 0; i < left.size(); ++i) {
-                if (!sameValue(left.get(i), right.get(i))) return false;
-            }
-            return true;
-        }
-        return Objects.equals(expected, actual);
+        return result;
     }
 
     private static String formatVerification(Map<String, Object> verification) {
@@ -191,19 +190,13 @@ public final class ConformanceRunner {
 
     private static final class Divergence {
         final String location;
-        final Map<String, Object> expected;
-        final String actual;
+        final Map<String, Object> verdict;
         final Throwable cause;
 
-        Divergence(String location, Map<String, Object> expected, String actual, Throwable cause) {
+        Divergence(String location, Map<String, Object> verdict, Throwable cause) {
             this.location = location;
-            this.expected = expected;
-            this.actual = actual;
+            this.verdict = verdict;
             this.cause = cause;
-        }
-
-        static Divergence exception(String location, Map<String, Object> expected, Throwable cause) {
-            return new Divergence(location, expected, cause.toString(), cause);
         }
     }
 }

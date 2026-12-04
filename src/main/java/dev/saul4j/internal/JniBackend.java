@@ -10,6 +10,12 @@ public final class JniBackend implements NativeBackend {
     @Override public native byte[] machineInit(long bundle, byte[] machine, byte[] args);
     @Override public native byte[] machineStep(long bundle, byte[] machine, byte[] state, byte[] action);
     @Override public native byte[] machineGenerateTraces(long bundle, byte[] machine, long seed, int count, int maxSteps);
+    @Override public native long replayStart(long bundle, byte[] machine);
+    @Override public native byte[] replayBeginInit(long replay, byte[] args);
+    @Override public native byte[] replayFinishInit(long replay, byte[] observation);
+    @Override public native byte[] replayBeginAction(long replay, byte[] action);
+    @Override public native byte[] replayFinishAction(long replay, byte[] observation);
+    @Override public native void replayFree(long replay);
     @Override public native long shrinkerStart(long bundle, byte[] machine, byte[] failingTrace);
     @Override public native byte[] shrinkerNext(long shrinker);
     @Override public native void shrinkerReport(long shrinker, boolean stillFailing);

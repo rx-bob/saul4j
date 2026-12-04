@@ -25,6 +25,13 @@ final class PanamaBackend implements NativeBackend {
         static final MethodHandle STEP = result("machine_step", ValueLayout.ADDRESS, BYTES, BYTES, BYTES);
         static final MethodHandle TRACES = result("machine_generate_traces",
                 ValueLayout.ADDRESS, BYTES, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
+        static final MethodHandle REPLAY_START = bind("replay_start",
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, BYTES));
+        static final MethodHandle BEGIN_INIT = result("replay_begin_init", ValueLayout.ADDRESS, BYTES);
+        static final MethodHandle FINISH_INIT = result("replay_finish_init", ValueLayout.ADDRESS, BYTES);
+        static final MethodHandle BEGIN_ACTION = result("replay_begin_action", ValueLayout.ADDRESS, BYTES);
+        static final MethodHandle FINISH_ACTION = result("replay_finish_action", ValueLayout.ADDRESS, BYTES);
+        static final MethodHandle FREE_REPLAY = bind("replay_free", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
         static final MethodHandle START = bind("shrinker_start", FunctionDescriptor.of(ValueLayout.ADDRESS,
                 ValueLayout.ADDRESS, BYTES, BYTES));
         static final MethodHandle NEXT = result("shrinker_next", ValueLayout.ADDRESS);
@@ -117,6 +124,39 @@ final class PanamaBackend implements NativeBackend {
             return copy((MemorySegment) invoke(Functions.TRACES, arena, MemorySegment.ofAddress(bundle),
                     bytes(arena, machine), seed, count, maxSteps));
         }
+    }
+
+    @Override public long replayStart(long bundle, byte[] machine) {
+        try (Arena arena = Arena.ofConfined()) {
+            return ((MemorySegment) invoke(Functions.REPLAY_START, MemorySegment.ofAddress(bundle),
+                    bytes(arena, machine))).address();
+        }
+    }
+
+    @Override public byte[] replayBeginInit(long replay, byte[] args) {
+        return replayCall(Functions.BEGIN_INIT, replay, args);
+    }
+
+    @Override public byte[] replayFinishInit(long replay, byte[] observation) {
+        return replayCall(Functions.FINISH_INIT, replay, observation);
+    }
+
+    @Override public byte[] replayBeginAction(long replay, byte[] action) {
+        return replayCall(Functions.BEGIN_ACTION, replay, action);
+    }
+
+    @Override public byte[] replayFinishAction(long replay, byte[] observation) {
+        return replayCall(Functions.FINISH_ACTION, replay, observation);
+    }
+
+    private static byte[] replayCall(MethodHandle operation, long replay, byte[] input) {
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(operation, arena, MemorySegment.ofAddress(replay), bytes(arena, input)));
+        }
+    }
+
+    @Override public void replayFree(long replay) {
+        invoke(Functions.FREE_REPLAY, MemorySegment.ofAddress(replay));
     }
 
     @Override public long shrinkerStart(long bundle, byte[] machine, byte[] failingTrace) {

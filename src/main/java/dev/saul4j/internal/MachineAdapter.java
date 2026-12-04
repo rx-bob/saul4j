@@ -68,7 +68,7 @@ public final class MachineAdapter {
         try {
             value = init.invoke(converted);
         } catch (Throwable failure) {
-            if (isRejected(failure)) return StepResult.rejected(reason(failure));
+            if (isRejected(failure)) return StepResult.rejected(reason(failure), failure);
             throw failure;
         }
         if (value == null || !subjectType.isInstance(value)) throw new IllegalStateException("init must return an instance of " + subjectType.getName());
@@ -93,7 +93,7 @@ public final class MachineAdapter {
         final Object returned;
         try { returned = selected.handle.invokeWithArguments(callArgs); }
         catch (Throwable failure) {
-            if (isRejected(failure)) return StepResult.rejected(reason(failure));
+            if (isRejected(failure)) return StepResult.rejected(reason(failure), failure);
             throw failure;
         }
         if (selected.rejectOnFalse && returned instanceof Boolean) {
@@ -115,6 +115,17 @@ public final class MachineAdapter {
         Map<String, Object> state = new LinkedHashMap<String, Object>();
         for (String name : fieldNames) state.put(name, reader(name).invoke(subject));
         return state;
+    }
+
+    /** Encodes the host result for the portable replay session. */
+    byte[] observation(StepResult result, Collection<String> fieldNames) throws Throwable {
+        Map<String, Object> observation = new LinkedHashMap<>();
+        observation.put("status", result.getStatus());
+        if (result.isAccepted()) {
+            observation.put("state", state(result.getState(), fieldNames));
+        }
+        // The reflection annotations identify rejections without mapping Java exception messages to Saul reasons.
+        return JsonCodec.write(observation);
     }
 
     private MethodHandle reader(String stateName) {
@@ -340,13 +351,28 @@ public final class MachineAdapter {
     }
 
     public static final class StepResult {
-        private final String status; private final Object state; private final String reason;
-        private StepResult(String status, Object state, String reason) { this.status = status; this.state = state; this.reason = reason; }
-        public static StepResult accepted(Object state) { return new StepResult("accepted", state, null); }
-        public static StepResult rejected(String reason) { return new StepResult("rejected", null, reason); }
+        private final String status;
+        private final Object state;
+        private final String reason;
+        private final Throwable cause;
+
+        private StepResult(String status, Object state, String reason, Throwable cause) {
+            this.status = status;
+            this.state = state;
+            this.reason = reason;
+            this.cause = cause;
+        }
+
+        public static StepResult accepted(Object state) { return new StepResult("accepted", state, null, null); }
+        public static StepResult rejected(String reason) { return rejected(reason, null); }
+        private static StepResult rejected(String reason, Throwable cause) {
+            return new StepResult("rejected", null, reason, cause);
+        }
+
         public String getStatus() { return status; }
         public boolean isAccepted() { return "accepted".equals(status); }
         public Object getState() { return state; }
         public String getReason() { return reason; }
+        Throwable getCause() { return cause; }
     }
 }

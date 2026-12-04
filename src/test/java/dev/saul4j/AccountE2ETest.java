@@ -49,24 +49,60 @@ final class AccountE2ETest {
 
     @Test
     void shrinksBoundaryBugToOneStep() throws IOException {
-        List<?> steps = failingSteps(BoundaryBug.class);
+        SaulConformanceException error = conformanceFailure(BoundaryBug.class);
+        assertEquals("status_mismatch", verdict(error).get("kind"));
+        assertInstanceOf(IllegalArgumentException.class, error.getCause());
+        assertEquals("exact withdrawal denied", error.getCause().getMessage());
+        List<?> steps = failingSteps(error);
         assertEquals(1, steps.size());
         assertTrue(steps.get(0).toString().contains("withdraw"));
     }
 
     @Test
     void shrinksFrozenAccountBugToTwoSteps() throws IOException {
-        List<?> steps = failingSteps(FrozenBug.class);
+        List<?> steps = failingSteps(conformanceFailure(FrozenBug.class));
         assertEquals(2, steps.size());
         assertTrue(steps.get(0).toString().contains("freeze"));
         assertTrue(steps.get(1).toString().contains("withdraw"));
     }
 
-    private static List<?> failingSteps(Class<?> type) throws IOException {
+    @Test
+    void treatsAnnotatedExceptionMessagesAsHostDiagnostics() throws IOException {
+        verify(HumanRejection.class, source(LAWS), source(PROOF));
+    }
+
+    @Test
+    void reportsNativeBalanceVerdict() throws IOException {
+        SaulConformanceException error = conformanceFailure(WrongBalance.class);
+        Map<?, ?> verdict = verdict(error);
+        assertEquals("field_mismatch", verdict.get("kind"));
+        assertEquals("init", verdict.get("action"));
+        assertEquals(List.of("balance"), verdict.get("field_path"));
+        assertEquals(((Long) verdict.get("expected")) + 1, verdict.get("actual"));
+        assertNull(error.getCause());
+    }
+
+    @Test
+    void carriesJavaCrashCause() throws IOException {
+        SaulConformanceException error = conformanceFailure(CrashOnRead.class);
+        assertEquals("host_crash", verdict(error).get("kind"));
+        assertInstanceOf(UnsupportedOperationException.class, error.getCause());
+        assertEquals("balance read failed", error.getCause().getMessage());
+    }
+
+    private static Map<?, ?> verdict(SaulConformanceException error) {
+        String message = error.getMessage();
+        assertTrue(message.contains("\nVerdict: "), message);
+        return (Map<?, ?>) JsonCodec.parse(bytes(message.split("\nVerdict: ", 2)[1]));
+    }
+
+    private static SaulConformanceException conformanceFailure(Class<?> type) throws IOException {
         String laws = source(LAWS);
         String proof = source(PROOF);
-        SaulConformanceException error = assertThrows(SaulConformanceException.class,
-                () -> verify(type, laws, proof));
+        return assertThrows(SaulConformanceException.class, () -> verify(type, laws, proof));
+    }
+
+    private static List<?> failingSteps(SaulConformanceException error) {
         String message = error.getMessage();
         assertTrue(message.contains("\nExpected: "), message);
         assertTrue(message.contains("\nActual: "), message);
@@ -121,12 +157,39 @@ final class AccountE2ETest {
         public void freeze() { frozen = true; }
     }
 
+    static final class WrongBalance extends AccountService {
+        @SaulInit
+        WrongBalance(long initial, long min) { super(initial, min); }
+
+        @Override public long getBalance() { return super.getBalance() + 1; }
+    }
+
+    static final class CrashOnRead extends AccountService {
+        @SaulInit
+        CrashOnRead(long initial, long min) { super(initial, min); }
+
+        @Override public long getBalance() { throw new UnsupportedOperationException("balance read failed"); }
+    }
+
+    static final class HumanRejection extends AccountService {
+        @SaulInit
+        HumanRejection(long initial, long min) { super(initial, min); }
+
+        @Override public void withdraw(long amount) {
+            try {
+                super.withdraw(amount);
+            } catch (IllegalArgumentException | IllegalStateException rejected) {
+                throw new IllegalArgumentException("Withdrawal denied by the account service", rejected);
+            }
+        }
+    }
+
     static final class BoundaryBug extends AccountService {
         @SaulInit
         BoundaryBug(long initial, long min) { super(initial, min); }
 
         @Override public void withdraw(long amount) {
-            if (balance - minBalance == amount) throw new IllegalArgumentException("insufficient_funds");
+            if (balance - minBalance == amount) throw new IllegalArgumentException("exact withdrawal denied");
             super.withdraw(amount);
         }
     }
