@@ -161,6 +161,12 @@ JNIEXPORT jbyteArray JNICALL JNI_METHOD(replayApplyEnvironment)(JNIEnv *env, job
     return replay_call(env, replay, action, saul_replay_apply_environment);
 }
 
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(replayCallEffect)(JNIEnv *env, jobject self,
+    jlong replay, jbyteArray effect) {
+    (void)self;
+    return replay_call(env, replay, effect, saul_replay_call_effect);
+}
+
 JNIEXPORT void JNICALL JNI_METHOD(replayFree)(JNIEnv *env, jobject self, jlong replay) {
     (void)env;
     (void)self;

@@ -144,8 +144,12 @@ public final class ConformanceRunner {
         if (replay == 0) throw new SaulVerificationException("libsaul could not start a replay session");
         boolean replayCompleted = false;
         try (AutoCloseable session = () -> backend.replayFree(replay);
-             SaulReplayScope scope = new SaulReplayScope(field ->
-                     replayResponse("read world field " + field, backend.replayWorldRead(replay, bytes(field))).get("value"))) {
+             SaulReplayScope scope = new SaulReplayScope(
+                     field -> replayResponse("read world field " + field,
+                             backend.replayWorldRead(replay, bytes(field))).get("value"),
+                     (name, arguments) -> replayResponse("invoke effect " + name,
+                             backend.replayCallEffect(replay,
+                                     JsonCodec.write(Map.of("name", name, "args", List.of(arguments))))).get("result"))) {
             Divergence failure = replayTrace(replay, trace, scope);
             replayCompleted = true;
             if (failure != null) throw failure;

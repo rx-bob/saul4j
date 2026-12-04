@@ -12,6 +12,7 @@ public final class SaulReplayScope implements AutoCloseable {
     private final Deque<AutoCloseable> resources = new ArrayDeque<>();
     private final Set<AutoCloseable> registered = Collections.newSetFromMap(new IdentityHashMap<>());
     private final SaulWorldView world;
+    private final SaulWorldEffects effects;
     private boolean closed;
 
     public SaulReplayScope() {
@@ -21,12 +22,29 @@ public final class SaulReplayScope implements AutoCloseable {
     }
 
     public SaulReplayScope(SaulWorldView world) {
+        this(world, (name, arguments) -> {
+            throw new IllegalStateException("Saul replay has no world effects");
+        });
+    }
+
+    public SaulReplayScope(SaulWorldView world, SaulWorldEffects effects) {
         this.world = Objects.requireNonNull(world, "world");
+        this.effects = Objects.requireNonNull(effects, "effects");
     }
 
     /** Returns the read-only world view for this replay. */
     public SaulWorldView world() {
         return this::readWorld;
+    }
+
+    /** Returns the effect gateway for callbacks from this replay's subject. */
+    public SaulWorldEffects effects() {
+        return this::callEffect;
+    }
+
+    private synchronized Object callEffect(String name, Object... arguments) {
+        if (closed) throw new IllegalStateException("Saul replay scope is closed");
+        return effects.call(Objects.requireNonNull(name, "name"), arguments);
     }
 
     private synchronized Object readWorld(String field) {
