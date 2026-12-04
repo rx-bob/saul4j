@@ -11,10 +11,31 @@ import java.util.Set;
 public final class SaulReplayScope implements AutoCloseable {
     private final Deque<AutoCloseable> resources = new ArrayDeque<>();
     private final Set<AutoCloseable> registered = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final SaulWorldView world;
     private boolean closed;
 
+    public SaulReplayScope() {
+        this(field -> {
+            throw new IllegalStateException("Saul replay has no world view");
+        });
+    }
+
+    public SaulReplayScope(SaulWorldView world) {
+        this.world = Objects.requireNonNull(world, "world");
+    }
+
+    /** Returns the read-only world view for this replay. */
+    public SaulWorldView world() {
+        return this::readWorld;
+    }
+
+    private synchronized Object readWorld(String field) {
+        if (closed) throw new IllegalStateException("Saul replay scope is closed");
+        return world.read(Objects.requireNonNull(field, "field"));
+    }
+
     /** Registers an acquired resource for cleanup and returns it for use by the subject. */
-    public <T extends AutoCloseable> T register(T resource) {
+    public synchronized <T extends AutoCloseable> T register(T resource) {
         Objects.requireNonNull(resource, "resource");
         if (closed) throw new IllegalStateException("Saul replay scope is closed");
         if (registered.add(resource)) resources.push(resource);
@@ -23,8 +44,10 @@ public final class SaulReplayScope implements AutoCloseable {
 
     /** Closes acquired resources once in reverse acquisition order. */
     @Override public void close() throws Exception {
-        if (closed) return;
-        closed = true;
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+        }
         Throwable failure = null;
         while (!resources.isEmpty()) {
             try {

@@ -144,7 +144,8 @@ public final class ConformanceRunner {
         if (replay == 0) throw new SaulVerificationException("libsaul could not start a replay session");
         boolean replayCompleted = false;
         try (AutoCloseable session = () -> backend.replayFree(replay);
-             SaulReplayScope scope = new SaulReplayScope()) {
+             SaulReplayScope scope = new SaulReplayScope(field ->
+                     replayResponse("read world field " + field, backend.replayWorldRead(replay, bytes(field))).get("value"))) {
             Divergence failure = replayTrace(replay, trace, scope);
             replayCompleted = true;
             if (failure != null) throw failure;
@@ -186,6 +187,10 @@ public final class ConformanceRunner {
             Map<String, Object> action = object(step.get("action"));
             String name = (String) action.get("name");
             String location = "step " + (++index) + " (" + name + ")";
+            if (Boolean.TRUE.equals(step.get("environment"))) {
+                replayResponse("apply environment " + location, backend.replayApplyEnvironment(replay, JsonCodec.write(action)));
+                continue;
+            }
             List<?> actionArgs = array(action.get("args"));
             replayResponse("begin " + location, backend.replayBeginAction(replay, JsonCodec.write(action)));
             try {
