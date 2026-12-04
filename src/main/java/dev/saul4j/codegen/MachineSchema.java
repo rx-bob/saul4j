@@ -19,8 +19,9 @@ final class MachineSchema {
     private static final Set<String> RESERVED_MEMBERS = Set.of("build", "builder", "getClass", "toString",
             "hashCode", "equals", "clone", "finalize", "wait", "notify", "notifyAll");
     private static final Set<String> RESERVED_ACTIONS = Set.of("initialize", "observe", "machineName",
-            "invokeInit", "invokeAction", "snapshot");
+            "invokeInit", "invokeAction", "snapshot", "contractDescriptor");
 
+    final Map<String, String> targets = new LinkedHashMap<>();
     final String machine;
     final String interfaceName;
     final List<Member> init;
@@ -98,8 +99,17 @@ final class MachineSchema {
             effects.add(new Effect(wireName, javaName, resolver.members(effect.get("parameters"), Map.of()),
                     resolver.resolve(integer(effect.get("result_type")), Map.of())));
         }
-        return new MachineSchema(machine, interfaceName, initMembers, fields, worldFields, actionList,
+        MachineSchema schema = new MachineSchema(machine, interfaceName, initMembers, fields, worldFields, actionList,
                 List.copyOf(effects), List.copyOf(resolver.types.values()));
+        if (root.containsKey("coverage_targets")) {
+            for (Object target : array(root.get("coverage_targets"))) {
+                String name = text(target);
+                identifier(name, true);
+                unique(schema.targets, name.toUpperCase(Locale.ROOT), name);
+            }
+            if (!schema.targets.isEmpty()) resolver.registerName("Laws", "generated law identifiers");
+        }
+        return schema;
     }
 
     private static final class Resolver {

@@ -22,18 +22,26 @@ public final class ContractGenerator {
     public static void main(String[] args) throws IOException {
         if (args.length % 2 != 0) throw usage();
         Map<String, String> options = new LinkedHashMap<>();
-        Set<String> names = Set.of("--laws", "--proof", "--machine", "--package", "--output");
+        Set<String> names = Set.of("--laws", "--proof", "--machine", "--package", "--output", "--resource-root");
         for (int i = 0; i < args.length; i += 2) {
             if (!names.contains(args[i]) || options.putIfAbsent(args[i], args[i + 1]) != null) throw usage();
         }
         String proof = options.get("--proof");
         generate(Path.of(required(options, "--laws")), proof == null ? null : Path.of(proof),
-                required(options, "--machine"), required(options, "--package"), Path.of(required(options, "--output")));
+                required(options, "--machine"), required(options, "--package"), Path.of(required(options, "--output")),
+                options.containsKey("--resource-root") ? Path.of(options.get("--resource-root")) : null);
     }
 
     /** Writes the generated Java source and returns its path. */
     public static Path generate(Path laws, Path proof, String machine, String packageName, Path output)
             throws IOException {
+        return generate(laws, proof, machine, packageName, output, null);
+    }
+
+    public static Path generate(Path laws, Path proof, String machine, String packageName, Path output, Path resourceRoot)
+            throws IOException {
+        String lawsResource = resourceRoot == null ? null : resource(resourceRoot, laws);
+        String proofResource = resourceRoot == null || proof == null ? null : resource(resourceRoot, proof);
         MachineSchema schema;
         try {
             packageName = MachineSchema.packageName(packageName);
@@ -55,8 +63,15 @@ public final class ContractGenerator {
         }
         Path target = output.resolve(packageName.replace('.', '/')).resolve(schema.interfaceName + ".java");
         Files.createDirectories(target.getParent());
-        Files.writeString(target, JavaSource.render(schema, packageName), StandardCharsets.UTF_8);
+        Files.writeString(target, JavaSource.render(schema, packageName, lawsResource, proofResource), StandardCharsets.UTF_8);
         return target;
+    }
+
+    private static String resource(Path root, Path file) throws IOException {
+        Path directory = root.toRealPath();
+        Path source = file.toRealPath();
+        if (!source.startsWith(directory)) throw new IllegalArgumentException(source + " outside resource root " + directory);
+        return directory.relativize(source).toString().replace(java.io.File.separatorChar, '/');
     }
 
     private static byte[] bytes(String value) {
@@ -71,6 +86,6 @@ public final class ContractGenerator {
 
     private static IllegalArgumentException usage() {
         return new IllegalArgumentException("Usage: ContractGenerator --laws FILE [--proof FILE] --machine NAME"
-                + " --package PACKAGE --output DIRECTORY");
+                + " --package PACKAGE --output DIRECTORY [--resource-root DIRECTORY]");
     }
 }

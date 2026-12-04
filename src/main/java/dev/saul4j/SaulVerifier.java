@@ -72,9 +72,9 @@ public final class SaulVerifier {
     private static SaulCoverageReport verifyWithCoverage(Class<?> fixture, Object instance, SaulWitnessOptions options) {
         Binding binding = bind(fixture, instance);
         SaulContract contract = binding.contract;
-        return binding.runner.verifyWithCoverage(contract.laws(), binding.laws, binding.proofName, binding.proof,
-                contract.machine(), contract.seed(), contract.traces(), contract.maxSteps(),
-                List.of(contract.requiredCoverage()), options);
+        return binding.runner.verifyWithCoverage(binding.lawsName, binding.laws, binding.proofName, binding.proof,
+                binding.machine, contract == null ? 42L : contract.seed(), contract == null ? 100 : contract.traces(), contract == null ? 25 : contract.maxSteps(),
+                contract == null ? List.of() : List.of(contract.requiredCoverage()), options);
     }
 
     private static SaulViolation assertViolation(Class<?> fixture, Object instance, Predicate<SaulViolation.Identity> expected,
@@ -82,27 +82,32 @@ public final class SaulVerifier {
         Objects.requireNonNull(expected, "expected");
         Binding binding = bind(fixture, instance);
         SaulContract contract = binding.contract;
-        return binding.runner.assertViolation(contract.laws(), binding.laws, binding.proofName, binding.proof,
-                contract.machine(), contract.seed(), contract.traces(), contract.maxSteps(), expected, saved);
+        return binding.runner.assertViolation(binding.lawsName, binding.laws, binding.proofName, binding.proof,
+                binding.machine, contract == null ? 42L : contract.seed(), contract == null ? 100 : contract.traces(), contract == null ? 25 : contract.maxSteps(), expected, saved);
     }
 
     private static Binding bind(Class<?> fixture, Object instance) {
         SaulContract contract = fixture.getAnnotation(SaulContract.class);
-        if (contract == null) {
+        SaulContractDescriptor descriptor = contract == null && instance instanceof SaulTypedMachine<?>
+                ? ((SaulTypedMachine<?>) instance).contractDescriptor() : null;
+        if (contract == null && descriptor == null) {
             throw new SaulVerificationException("Missing @SaulContract on " + fixture.getName());
         }
-        if (contract.laws().isEmpty() || contract.machine().isEmpty()) {
+        String lawsName = contract == null ? descriptor.getLaws() : contract.laws();
+        String machine = contract == null ? descriptor.getMachine() : contract.machine();
+        String proofName = contract == null ? descriptor.getProof()
+                : contract.proof().isEmpty() ? null : contract.proof();
+        if (lawsName.isEmpty() || machine.isEmpty()) {
             throw new SaulVerificationException("@SaulContract requires a laws source and machine name");
         }
-        byte[] laws = load(fixture, contract.laws());
-        String proofName = contract.proof().isEmpty() ? null : contract.proof();
-        byte[] proof = proofName == null ? null : load(fixture, proofName);
+        byte[] laws = load(fixture, lawsName, contract != null);
+        byte[] proof = proofName == null ? null : load(fixture, proofName, contract != null);
         ReplayBinding adapter;
         if (instance instanceof SaulTypedMachine<?>) {
             SaulTypedMachine<?> typed = (SaulTypedMachine<?>) instance;
-            if (!contract.machine().equals(typed.machineName())) {
+            if (!machine.equals(typed.machineName())) {
                 throw new SaulVerificationException("Generated adapter for " + typed.machineName()
-                        + " cannot verify machine " + contract.machine());
+                        + " cannot verify machine " + machine);
             }
             adapter = new TypedMachineBinding(typed);
         } else if (hasFactory(fixture)) {
@@ -113,18 +118,22 @@ public final class SaulVerifier {
         } else {
             adapter = new MachineAdapter(subjectClass(fixture), fixture, contract.rejectedExceptions());
         }
-        return new Binding(contract, laws, proofName, proof, new ConformanceRunner(NativeLoader.load(), adapter));
+        return new Binding(contract, machine, lawsName, laws, proofName, proof, new ConformanceRunner(NativeLoader.load(), adapter));
     }
 
     private static final class Binding {
         final SaulContract contract;
+        final String machine;
+        final String lawsName;
         final byte[] laws;
         final String proofName;
         final byte[] proof;
         final ConformanceRunner runner;
 
-        Binding(SaulContract contract, byte[] laws, String proofName, byte[] proof, ConformanceRunner runner) {
+        Binding(SaulContract contract, String machine, String lawsName, byte[] laws, String proofName, byte[] proof, ConformanceRunner runner) {
             this.contract = contract;
+            this.machine = machine;
+            this.lawsName = lawsName;
             this.laws = laws;
             this.proofName = proofName;
             this.proof = proof;
@@ -154,9 +163,10 @@ public final class SaulVerifier {
         return subject;
     }
 
-    private static byte[] load(Class<?> fixture, String name) {
+    private static byte[] load(Class<?> fixture, String name, boolean allowFile) {
         String absoluteResource = name.startsWith("/") ? name : "/" + name;
         try (InputStream resource = fixture.getResourceAsStream(absoluteResource)) {
+            if (resource == null && !allowFile) throw new IOException("Missing classpath resource " + name);
             return resource == null ? Files.readAllBytes(Path.of(name)) : resource.readAllBytes();
         } catch (IOException failure) {
             SaulVerificationException error = new SaulVerificationException("Cannot load Saul source " + name);

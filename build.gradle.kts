@@ -79,6 +79,7 @@ fun generateTestAdapter(machine: String, contracts: File = file("src/test/resour
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     args("--laws", laws.absolutePath, "--proof", proof.absolutePath, "--machine", machine,
         "--package", "dev.saul4j.generated", "--output", output.get().asFile.absolutePath)
+    if (machine == "Router" || machine == "Account") args("--resource-root", contracts.parentFile.absolutePath)
     doFirst { delete(output) }
 }
 

@@ -11,6 +11,8 @@ public interface SaulTypedMachine<S> {
         return JsonCodec.orderedObject(entries);
     }
 
+    default SaulContractDescriptor contractDescriptor() { return null; }
+
     String machineName();
     SaulTransition<S> invokeInit(List<?> args, SaulReplayScope scope) throws Throwable;
     SaulTransition<S> invokeAction(S subject, String action, List<?> args) throws Throwable;

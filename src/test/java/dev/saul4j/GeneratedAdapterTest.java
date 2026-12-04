@@ -2,11 +2,17 @@ package dev.saul4j;
 
 import dev.saul4j.codegen.ContractGenerator;
 import dev.saul4j.generated.RouterAdapter;
+import dev.saul4j.internal.JsonCodec;
+import dev.saul4j.internal.NativeBackend;
+import dev.saul4j.internal.NativeLoader;
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import javax.tools.ToolProvider;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -82,6 +88,116 @@ final class GeneratedAdapterTest {
         Compilation observation = compile(expanded, implementation, temp.resolve("stale-observation"));
         assertNotEquals(0, observation.status);
         assertTrue(observation.output.contains("epoch"), observation.output);
+    }
+
+    @Test
+    void resourceDescriptorsAreRelocatableAndLawNamesCheckedByJavac(@TempDir Path temp) throws Exception {
+        Path laws = contract("contracts/ProviderQuotaRouter.laws.saul");
+        Path proof = contract("contracts/ProviderQuotaRouter.proof.saul");
+        Path use = temp.resolve("LawReader.java");
+        Files.writeString(use, "import dev.saul4j.generated.ProviderQuotaRouterAdapter; "
+                + "class LawReader { String name = ProviderQuotaRouterAdapter.Laws.REROUTES_AFTER_EXPIRY; }");
+        byte[] previous = null;
+        for (String location : new String[]{"one", "two"}) {
+            Path root = Files.createDirectories(temp.resolve(location));
+            Path resources = Files.createDirectories(root.resolve("contracts"));
+            Path localLaws = Files.copy(laws, resources.resolve(laws.getFileName()));
+            Path localProof = Files.copy(proof, resources.resolve(proof.getFileName()));
+            Path generated = ContractGenerator.generate(localLaws, localProof, "ProviderQuotaRouter", PACKAGE,
+                    root.resolve("sources"), root);
+            byte[] current = Files.readAllBytes(generated);
+            if (previous != null) assertArrayEquals(previous, current);
+            previous = current;
+            assertEquals(0, compile(generated, use, root.resolve("valid")).status);
+            assertThrows(IllegalArgumentException.class, () -> ContractGenerator.generate(localLaws, localProof,
+                    "ProviderQuotaRouter", PACKAGE, root.resolve("sources"), root.resolve("sources")));
+            Files.writeString(localLaws, Files.readString(localLaws).replace("reroutes_after_expiry", "after_expiry"));
+            Files.writeString(localProof, Files.readString(localProof).replace("reroutes_after_expiry", "after_expiry"));
+            Path renamed = ContractGenerator.generate(localLaws, localProof, "ProviderQuotaRouter", PACKAGE,
+                    root.resolve("sources"), root);
+            assertNotEquals(0, compile(renamed, use, root.resolve("stale")).status);
+        }
+    }
+
+    @Test
+    void descriptionNamesExactlyTheTargetsFromTheCoverageReport() throws Exception {
+        Path laws = contract("contracts/ProviderQuotaRouter.laws.saul");
+        Path proof = contract("contracts/ProviderQuotaRouter.proof.saul");
+        byte[] machine = "ProviderQuotaRouter".getBytes(StandardCharsets.UTF_8);
+        NativeBackend nativeBackend = NativeLoader.load();
+        long bundle = nativeBackend.bundleCompile(laws.toString().getBytes(StandardCharsets.UTF_8),
+                Files.readAllBytes(laws), proof.toString().getBytes(StandardCharsets.UTF_8), Files.readAllBytes(proof));
+        assertNotEquals(0, bundle);
+        try {
+            Map<?, ?> description = (Map<?, ?>) JsonCodec.parse(nativeBackend.machineDescribe(bundle, machine));
+            long coverage = nativeBackend.coverageStart(bundle, machine);
+            assertNotEquals(0, coverage);
+            try {
+                Map<?, ?> report = (Map<?, ?>) JsonCodec.parse(nativeBackend.coverageReportRequired(coverage, "[]".getBytes(StandardCharsets.UTF_8)));
+                List<String> names = new ArrayList<>();
+                for (Object target : (List<?>) report.get("targets")) {
+                    names.add((String) ((Map<?, ?>) target).get("name"));
+                }
+                assertTrue(names.contains("reroutes_after_expiry"));
+                assertEquals(names, description.get("coverage_targets"));
+            } finally {
+                nativeBackend.coverageFree(coverage);
+            }
+        } finally {
+            nativeBackend.bundleFree(bundle);
+        }
+    }
+
+    @Test
+    void standaloneDescriptorLoadsOnlyItsPackagedLaws(@TempDir Path temp) throws Exception {
+        Path laws = temp.resolve("Standalone.saul");
+        Files.writeString(laws, """
+                machine Standalone
+                  field count: Nat
+                  init()
+                  action increment()
+                end
+
+                implement Standalone
+                  def init() : StepResult(Standalone)
+                    StepResult.accepted(Standalone.new(count: 0))
+                  end
+                  on increment() do
+                    self.with(count: self.count + 1)
+                  end
+                end
+                """);
+        Path source = ContractGenerator.generate(laws, null, "Standalone", PACKAGE, temp.resolve("src"), temp);
+        Path use = temp.resolve("PackagedStandalone.java");
+        Files.writeString(use, """
+                import dev.saul4j.generated.StandaloneAdapter;
+                import dev.saul4j.*;
+                import java.math.BigInteger;
+                public class PackagedStandalone implements StandaloneAdapter<BigInteger> {
+                    public SaulTransition<BigInteger> initialize(InitArgs args, SaulReplayScope scope) {
+                        return SaulTransition.accepted(BigInteger.ZERO);
+                    }
+                    public SaulTransition<BigInteger> increment(BigInteger subject) {
+                        return SaulTransition.accepted(subject.add(BigInteger.ONE));
+                    }
+                    public Observation observe(BigInteger subject) { return () -> subject; }
+                }
+                """);
+        Path classes = temp.resolve("classes");
+        Compilation compilation = compile(source, use, classes);
+        assertEquals(0, compilation.status, compilation.output);
+        try (java.net.URLClassLoader loader = new java.net.URLClassLoader(
+                new java.net.URL[]{classes.toUri().toURL()}, getClass().getClassLoader())) {
+            SaulTypedMachine<?> fixture = (SaulTypedMachine<?>) loader.loadClass("PackagedStandalone")
+                    .getDeclaredConstructor().newInstance();
+            assertEquals("Standalone.saul", fixture.contractDescriptor().getLaws());
+            assertNull(fixture.contractDescriptor().getProof());
+            SaulVerificationException missing = assertThrows(SaulVerificationException.class,
+                    () -> SaulVerifier.verify(fixture));
+            assertTrue(missing.getMessage().contains("Standalone.saul"));
+            Files.copy(laws, classes.resolve(laws.getFileName()));
+            SaulVerifier.verify(fixture);
+        }
     }
 
     @Test
@@ -214,7 +330,6 @@ final class GeneratedAdapterTest {
         }
     }
 
-    @SaulContract(laws = LAWS, proof = PROOF, machine = "Router", traces = 12, maxSteps = 6, seed = 42)
     static final class Router implements RouterAdapter<Stores> {
         final boolean brokenIndex;
         int snapshots;
