@@ -1,0 +1,51 @@
+package dev.saul4j.gradle;
+
+import dev.saul4j.codegen.ContractGenerator;
+import java.io.File;
+import java.net.URISyntaxException;
+import java.util.List;
+import org.gradle.api.GradleException;
+import org.gradle.api.Plugin;
+import org.gradle.api.Project;
+import org.gradle.api.file.Directory;
+import org.gradle.api.plugins.JavaPlugin;
+import org.gradle.api.tasks.SourceSetContainer;
+import org.gradle.api.tasks.TaskProvider;
+
+public final class SaulPlugin implements Plugin<Project> {
+    @Override
+    public void apply(Project project) {
+        project.getPluginManager().apply(JavaPlugin.class);
+        SaulExtension extension = project.getExtensions().create("saul", SaulExtension.class);
+        Directory conventionalResources = project.getLayout().getProjectDirectory().dir("src/test/resources");
+        extension.getResourceRoot().convention(conventionalResources);
+        extension.getPackageName().convention("dev.saul4j.generated");
+
+        File runtime;
+        try {
+            runtime = new File(ContractGenerator.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        } catch (URISyntaxException failure) {
+            throw new GradleException("Cannot locate packaged Saul generator", failure);
+        }
+
+        TaskProvider<GenerateAdapters> generation = project.getTasks().register(
+                "generateSaulAdapters", GenerateAdapters.class, task -> {
+                    task.setGroup("saul");
+                    task.setDescription("Generate verified Saul adapters for the test source set.");
+                    task.getGeneratorClasspath().from(runtime);
+                    task.getResourceRoot().set(extension.getResourceRoot());
+                    task.getPackageName().set(extension.getPackageName());
+                    task.getContracts().set(project.provider(() -> extension.getContracts().stream()
+                            .map(GenerateAdapters.Declaration::new).toList()));
+                    task.getOutputDirectory().set(project.getLayout().getBuildDirectory().dir("generated/saul/test"));
+                });
+
+        SourceSetContainer sourceSets = project.getExtensions().getByType(SourceSetContainer.class);
+        sourceSets.named("test", test -> {
+            test.getJava().srcDir(generation.flatMap(GenerateAdapters::getOutputDirectory));
+            test.getResources().srcDirs(extension.getResourceRoot().map(root ->
+                    root.getAsFile().equals(conventionalResources.getAsFile()) ? List.of() : List.of(root)));
+        });
+        project.getDependencies().add("testImplementation", project.files(runtime));
+    }
+}

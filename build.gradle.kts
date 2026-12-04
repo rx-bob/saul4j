@@ -119,3 +119,7 @@ val testJdk21 by tasks.registering(Test::class) {
 tasks.check {
     dependsOn(testJdk21)
 }
+
+tasks.check {
+    dependsOn(":gradle-plugin:check")
+}
