@@ -70,38 +70,85 @@ public final class SaulVerifier {
     }
 
     private static SaulCoverageReport verifyWithCoverage(Class<?> fixture, Object instance, SaulWitnessOptions options) {
-        Binding binding = bind(fixture, instance);
-        SaulContract contract = binding.contract;
-        return binding.runner.verifyWithCoverage(binding.lawsName, binding.laws, binding.proofName, binding.proof,
-                binding.machine, contract == null ? 42L : contract.seed(), contract == null ? 100 : contract.traces(), contract == null ? 25 : contract.maxSteps(),
-                contract == null ? List.of() : List.of(contract.requiredCoverage()), options);
+        return new Run(fixture, instance).withWitness(options).verifyWithCoverage();
     }
 
     private static SaulViolation assertViolation(Class<?> fixture, Object instance, Predicate<SaulViolation.Identity> expected,
                                                  SaulWitnessOptions saved) {
-        Objects.requireNonNull(expected, "expected");
-        Binding binding = bind(fixture, instance);
-        SaulContract contract = binding.contract;
-        return binding.runner.assertViolation(binding.lawsName, binding.laws, binding.proofName, binding.proof,
-                binding.machine, contract == null ? 42L : contract.seed(), contract == null ? 100 : contract.traces(), contract == null ? 25 : contract.maxSteps(), expected, saved);
+        return new Run(fixture, instance).withWitness(saved).assertViolation(expected);
+    }
+
+    /** Creates independent settings for one fixture. */
+    public static Run forMachine(Object fixture) {
+        Objects.requireNonNull(fixture, "fixture");
+        return new Run(fixture.getClass(), fixture);
+    }
+
+    public static final class Run {
+        private final Class<?> fixture;
+        private final Object instance;
+        private long seed;
+        private int traces;
+        private int maxSteps;
+        private List<String> required;
+        private SaulWitnessOptions witnesses;
+
+        private Run(Class<?> fixture, Object instance) {
+            this.fixture = fixture;
+            this.instance = instance;
+            SaulContract annotation = fixture.getAnnotation(SaulContract.class);
+            seed = annotation == null ? 42L : annotation.seed();
+            traces = budget("traces", annotation == null ? 100 : annotation.traces());
+            maxSteps = budget("maxSteps", annotation == null ? 25 : annotation.maxSteps());
+            required = annotation == null ? List.of() : List.of(annotation.requiredCoverage());
+        }
+
+        public Run seed(long value) { seed = value; return this; }
+        public Run traces(int value) { traces = budget("traces", value); return this; }
+        public Run maxSteps(int value) { maxSteps = budget("maxSteps", value); return this; }
+        /** Replaces annotated requirements. Call with no names to clear them. */
+        public Run requiredCoverage(String... names) { required = List.of(names); return this; }
+        public Run withWitness(SaulWitnessOptions options) { witnesses = options; return this; }
+
+        public void verify() { verifyWithCoverage(); }
+
+        public SaulCoverageReport verifyWithCoverage() {
+            Binding binding = bind(fixture, instance);
+            return binding.runner.verifyWithCoverage(binding.lawsName, binding.laws, binding.proofName, binding.proof,
+                    binding.machine, seed, traces, maxSteps, required, witnesses);
+        }
+
+        public SaulViolation assertViolation(Predicate<SaulViolation.Identity> expected) {
+            Binding binding = bind(fixture, instance);
+            return binding.runner.assertViolation(binding.lawsName, binding.laws, binding.proofName, binding.proof,
+                    binding.machine, seed, traces, maxSteps, Objects.requireNonNull(expected), witnesses);
+        }
+
+        private static int budget(String name, int value) {
+            if (value < 0) throw new IllegalArgumentException(name + " must be nonnegative");
+            return value;
+        }
     }
 
     private static Binding bind(Class<?> fixture, Object instance) {
         SaulContract contract = fixture.getAnnotation(SaulContract.class);
-        SaulContractDescriptor descriptor = contract == null && instance instanceof SaulTypedMachine<?>
+        SaulContractDescriptor descriptor = instance instanceof SaulTypedMachine<?>
                 ? ((SaulTypedMachine<?>) instance).contractDescriptor() : null;
         if (contract == null && descriptor == null) {
             throw new SaulVerificationException("Missing @SaulContract on " + fixture.getName());
         }
-        String lawsName = contract == null ? descriptor.getLaws() : contract.laws();
-        String machine = contract == null ? descriptor.getMachine() : contract.machine();
-        String proofName = contract == null ? descriptor.getProof()
-                : contract.proof().isEmpty() ? null : contract.proof();
+        boolean annotatedLaws = contract != null && !contract.laws().isEmpty();
+        boolean annotatedProof = contract != null && !contract.proof().isEmpty();
+        String lawsName = annotatedLaws ? contract.laws() : descriptor == null ? "" : descriptor.getLaws();
+        String machine = contract != null && !contract.machine().isEmpty() ? contract.machine()
+                : descriptor == null ? "" : descriptor.getMachine();
+        String proofName = annotatedProof ? contract.proof()
+                : annotatedLaws || descriptor == null ? null : descriptor.getProof();
         if (lawsName.isEmpty() || machine.isEmpty()) {
             throw new SaulVerificationException("@SaulContract requires a laws source and machine name");
         }
-        byte[] laws = load(fixture, lawsName, contract != null);
-        byte[] proof = proofName == null ? null : load(fixture, proofName, contract != null);
+        byte[] laws = load(fixture, lawsName, annotatedLaws);
+        byte[] proof = proofName == null ? null : load(fixture, proofName, annotatedProof);
         ReplayBinding adapter;
         if (instance instanceof SaulTypedMachine<?>) {
             SaulTypedMachine<?> typed = (SaulTypedMachine<?>) instance;
@@ -118,11 +165,10 @@ public final class SaulVerifier {
         } else {
             adapter = new MachineAdapter(subjectClass(fixture), fixture, contract.rejectedExceptions());
         }
-        return new Binding(contract, machine, lawsName, laws, proofName, proof, new ConformanceRunner(NativeLoader.load(), adapter));
+        return new Binding(machine, lawsName, laws, proofName, proof, new ConformanceRunner(NativeLoader.load(), adapter));
     }
 
     private static final class Binding {
-        final SaulContract contract;
         final String machine;
         final String lawsName;
         final byte[] laws;
@@ -130,8 +176,7 @@ public final class SaulVerifier {
         final byte[] proof;
         final ConformanceRunner runner;
 
-        Binding(SaulContract contract, String machine, String lawsName, byte[] laws, String proofName, byte[] proof, ConformanceRunner runner) {
-            this.contract = contract;
+        Binding(String machine, String lawsName, byte[] laws, String proofName, byte[] proof, ConformanceRunner runner) {
             this.machine = machine;
             this.lawsName = lawsName;
             this.laws = laws;

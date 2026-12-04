@@ -268,6 +268,47 @@ final class AccountE2ETest {
     }
 
     @Test
+    void explicitRunBudgetsAndCoverageAreInstanceLocal() {
+        RequiredCoverage fixture = new RequiredCoverage(false);
+        SaulVerifier.Run cleared = SaulVerifier.forMachine(fixture).traces(0).maxSteps(0).seed(17).requiredCoverage();
+        assertTrue(cleared.verifyWithCoverage().requirementsMet());
+        assertEquals(0, cleared.verifyWithCoverage().getSnapshots());
+        assertThrows(SaulCoverageException.class, () -> SaulVerifier.forMachine(fixture).verify());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> cleared.traces(-1)).getMessage().contains("traces"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> cleared.maxSteps(-1)).getMessage().contains("maxSteps"));
+    }
+
+    @Test
+    void overlappingRunsOnOneFixtureKeepIndependentSettings() throws Exception {
+        AccountBinding fixture = new AccountBinding();
+        SaulVerifier.Run quiet = SaulVerifier.forMachine(fixture).seed(17).traces(0).maxSteps(0).requiredCoverage();
+        SaulVerifier.Run active = SaulVerifier.forMachine(fixture).seed(99).traces(15).maxSteps(6)
+                .requiredCoverage("different_requirement");
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            var quietReport = executor.submit(quiet::verifyWithCoverage);
+            var activeFailure = executor.submit(() -> assertThrows(SaulCoverageException.class, active::verify));
+            assertEquals(0, quietReport.get().getSnapshots());
+            assertTrue(quietReport.get().getRequirements().isEmpty());
+            SaulCoverageReport report = activeFailure.get().getReport();
+            assertTrue(report.getSnapshots() > 0);
+            assertEquals(List.of("different_requirement"),
+                    report.getRequirements().stream().map(requirement -> requirement.get("name")).toList());
+        }
+    }
+
+    @Test
+    void builderAndAnnotationPreserveTheSameNegativeEvidence() {
+        RequiredCoverage fixture = new RequiredCoverage(true);
+        SaulViolation annotated = SaulVerifier.assertViolation(fixture,
+                identity -> identity.getFieldPath().equals(List.of("balance")));
+        SaulViolation configured = SaulVerifier.forMachine(fixture).assertViolation(
+                identity -> identity.getFieldPath().equals(List.of("balance")));
+        assertEquals(annotated.getIdentity(), configured.getIdentity());
+        assertEquals(annotated.getOriginalTrace(), configured.getOriginalTrace());
+        assertEquals(annotated.getBestTrace(), configured.getBestTrace());
+    }
+
+    @Test
     void listsOptionalTargetsAndSeparatesRequiredCoverageFromDivergence() {
         SaulCoverageReport complete = SaulVerifier.verifyWithCoverage(new AccountBinding());
         assertTrue(complete.requirementsMet());

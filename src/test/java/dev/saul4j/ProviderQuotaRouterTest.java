@@ -67,14 +67,14 @@ final class ProviderQuotaRouterTest {
         assertEquals("out_of_quota", rejection.get("reason"));
         stale.assertAllStoresClosed();
 
-        DirectFixture replay = new DirectFixture();
-        String contractId = SaulVerifier.verifyWithCoverage(replay).getContractId();
+        Fixture replay = new Fixture(Variant.CORRECT);
+        String contractId = directRun(replay).verifyWithCoverage().getContractId();
         int index = 0;
         for (SaulViolation mutation : List.of(removed, fallback)) {
             for (Map<String, Object> trace : List.of(mutation.getOriginalTrace(), mutation.getBestTrace())) {
                 Path witness = temp.resolve("cleanup-" + index++ + ".json");
                 save(witness, contractId, replayInputs(trace));
-                SaulVerifier.verifyWithCoverage(replay, new SaulWitnessOptions(witness, 0, 0, 0));
+                directRun(replay).withWitness(new SaulWitnessOptions(witness, 0, 0, 0)).verifyWithCoverage();
             }
         }
         replay.assertAllStoresClosed();
@@ -83,26 +83,25 @@ final class ProviderQuotaRouterTest {
     @Test
     void synthesizesSameTopicExpiryAndReplaysCacheMutation(@TempDir Path temp) throws Exception {
         Path witness = temp.resolve("expiry.json");
-        CoverageFixture correct = new CoverageFixture(Variant.CORRECT);
+        Fixture correct = new Fixture(Variant.CORRECT);
         SaulCoverageException exhausted = assertThrows(SaulCoverageException.class,
-                () -> SaulVerifier.verifyWithCoverage(correct, new SaulWitnessOptions(witness, 7, 1000, 20)));
+                () -> expiryRun(correct).withWitness(new SaulWitnessOptions(witness, 7, 1000, 20)).verifyWithCoverage());
         assertEquals(SaulCoverageReport.Status.UNHIT, exhausted.getReport().statusOf(EXPIRY).getStatus());
         assertFalse(Files.exists(witness));
 
-        SaulCoverageReport reached = SaulVerifier.verifyWithCoverage(correct, new SaulWitnessOptions(witness, 10, 50000, 20));
+        SaulCoverageReport reached = expiryRun(correct).withWitness(new SaulWitnessOptions(witness, 10, 50000, 20)).verifyWithCoverage();
         assertEquals(SaulCoverageReport.Status.HIT, reached.statusOf(EXPIRY).getStatus());
         assertTrue(correct.queries.stream().anyMatch(event -> event.topic() == Topic.T1 && event.account() == Account.SECOND
                 && event.previous() == Account.FIRST && event.previousTtl() == 0 && event.ttl() > 0));
         assertTrue(Files.readString(witness).contains(EXPIRY));
 
-        CoverageFixture stale = new CoverageFixture(Variant.STALE_CACHE);
-        SaulViolation expiry = SaulVerifier.assertViolation(stale, failure ->
+        Fixture stale = new Fixture(Variant.STALE_CACHE);
+        SaulViolation expiry = expiryRun(stale).withWitness(new SaulWitnessOptions(witness, 0, 0, 0)).assertViolation(failure ->
                 MACHINE.equals(failure.getMachine()) && "route".equals(failure.getAction())
                         && failure.isKind(SaulViolation.Kind.FIELD_MISMATCH)
                         && failure.getFieldPath().equals(List.of("primary", "t1", "$args", 0L))
                         && failure.expectsVariant("second")
-                        && failure.observesVariant("first"),
-                new SaulWitnessOptions(witness, 0, 0, 0));
+                        && failure.observesVariant("first"));
         assertTrue(steps(expiry.getBestTrace()).size() <= steps(expiry.getOriginalTrace()).size());
         long days = steps(expiry.getBestTrace()).stream().filter(step -> actionName(step).equals("advance_day")).count();
         assertTrue(days >= 7);
@@ -111,7 +110,7 @@ final class ProviderQuotaRouterTest {
 
     @Test
     void daySixRepeatLeavesDaySevenExpiredAndOnlySameTopicHits(@TempDir Path temp) throws Exception {
-        String contractId = SaulVerifier.verifyWithCoverage(new DirectFixture()).getContractId();
+        String contractId = directRun(new Fixture(Variant.CORRECT)).verifyWithCoverage().getContractId();
         List<Map<String, Object>> steps = expiryPrefix();
         steps.add(action("route", variant(Topic.T1)));
         steps.add(environment("advance_day"));
@@ -119,8 +118,8 @@ final class ProviderQuotaRouterTest {
 
         Path sameTopic = temp.resolve("same-topic.json");
         save(sameTopic, contractId, steps);
-        CoverageFixture router = new CoverageFixture(Variant.CORRECT);
-        SaulVerifier.verifyWithCoverage(router, new SaulWitnessOptions(sameTopic, 0, 0, 0));
+        Fixture router = new Fixture(Variant.CORRECT);
+        expiryRun(router).withWitness(new SaulWitnessOptions(sameTopic, 0, 0, 0)).verifyWithCoverage();
         assertEquals(2, router.queries.size());
         QueryEvent daySix = router.queries.get(0);
         assertEquals(Account.FIRST, daySix.account());
@@ -137,20 +136,19 @@ final class ProviderQuotaRouterTest {
         steps.set(steps.size() - 1, action("route", variant(Topic.T3)));
         save(distinct, contractId, steps);
         SaulCoverageException unhit = assertThrows(SaulCoverageException.class,
-                () -> SaulVerifier.verifyWithCoverage(new CoverageFixture(Variant.CORRECT),
-                        new SaulWitnessOptions(distinct, 0, 0, 0)));
+                () -> expiryRun(new Fixture(Variant.CORRECT)).withWitness(new SaulWitnessOptions(distinct, 0, 0, 0)).verifyWithCoverage());
         assertEquals(SaulCoverageReport.Status.UNHIT, unhit.getReport().statusOf(EXPIRY).getStatus());
     }
 
     @Test
     void exercisesQuotaAndShuffledThirdTopic(@TempDir Path temp) throws Exception {
-        DirectFixture direct = new DirectFixture();
-        String contractId = SaulVerifier.verifyWithCoverage(direct).getContractId();
+        Fixture direct = new Fixture(Variant.CORRECT);
+        String contractId = directRun(direct).verifyWithCoverage().getContractId();
         Path quota = temp.resolve("quota.json");
         save(quota, contractId, List.of(action("route", variant(Topic.T1)),
                 action("fallback", variant(Topic.T3), variant(Account.FIRST)),
                 action("validate_capacity", 30L), action("validate_capacity", 31L)));
-        SaulVerifier.verifyWithCoverage(direct, new SaulWitnessOptions(quota, 0, 0, 0));
+        directRun(direct).withWitness(new SaulWitnessOptions(quota, 0, 0, 0)).verifyWithCoverage();
         assertEquals(new Query(0, null), direct.queries.get(0).result());
         assertEquals(30, direct.queries.get(0).used());
         assertEquals(new Query(0, "out_of_quota"), direct.queries.get(1).result());
@@ -165,7 +163,7 @@ final class ProviderQuotaRouterTest {
         save(shuffled, contractId, available);
         direct.queries.clear();
         for (int replay = 0; replay < 12; ++replay) {
-            SaulVerifier.verifyWithCoverage(direct, new SaulWitnessOptions(shuffled, 0, 0, 0));
+            directRun(direct).withWitness(new SaulWitnessOptions(shuffled, 0, 0, 0)).verifyWithCoverage();
         }
         EnumSet<Account> accounts = EnumSet.noneOf(Account.class);
         for (QueryEvent query : direct.queries) {
@@ -182,7 +180,7 @@ final class ProviderQuotaRouterTest {
             Path single = temp.resolve("only-" + soleAccount + ".json");
             save(single, contractId, forced);
             direct.queries.clear();
-            SaulVerifier.verifyWithCoverage(direct, new SaulWitnessOptions(single, 0, 0, 0));
+            directRun(direct).withWitness(new SaulWitnessOptions(single, 0, 0, 0)).verifyWithCoverage();
             assertEquals(1, direct.queries.size());
             assertEquals(soleAccount, direct.queries.get(0).account());
             assertEquals(new Query(0, null), direct.queries.get(0).result());
@@ -345,14 +343,12 @@ final class ProviderQuotaRouterTest {
         }
     }
 
-    @SaulContract(laws = LAWS, proof = PROOF, machine = MACHINE, traces = 0, maxSteps = 0)
-    static final class DirectFixture extends Fixture {
-        DirectFixture() { super(Variant.CORRECT); }
+    private static SaulVerifier.Run directRun(Fixture fixture) {
+        return SaulVerifier.forMachine(fixture).traces(0).maxSteps(0);
     }
 
-    @SaulContract(laws = LAWS, proof = PROOF, machine = MACHINE, traces = 0, maxSteps = 0, requiredCoverage = EXPIRY)
-    static final class CoverageFixture extends Fixture {
-        CoverageFixture(Variant variant) { super(variant); }
+    private static SaulVerifier.Run expiryRun(Fixture fixture) {
+        return directRun(fixture).requiredCoverage(EXPIRY);
     }
 
     static final class Router {

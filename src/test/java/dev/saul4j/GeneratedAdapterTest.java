@@ -40,6 +40,16 @@ final class GeneratedAdapterTest {
     }
 
     @Test
+    void resourceDefaultsAndAnnotationBudgetsCanBeOverriddenForOneRun() {
+        MixedRouter fixture = new MixedRouter();
+        assertEquals("contracts/Router.laws.saul", fixture.contractDescriptor().getLaws());
+        assertEquals(0, SaulVerifier.verifyWithCoverage(fixture).getSnapshots());
+        assertTrue(SaulVerifier.forMachine(fixture).seed(17).traces(15).maxSteps(6)
+                .verifyWithCoverage().getSnapshots() > 0);
+        assertEquals(0, SaulVerifier.verifyWithCoverage(fixture).getSnapshots());
+    }
+
+    @Test
     void generatedSourceIsDeterministicAndStaleAdaptersFailAtJava11(@TempDir Path temp) throws Exception {
         Path laws = contract(LAWS);
         Path proof = contract(PROOF);
@@ -330,7 +340,12 @@ final class GeneratedAdapterTest {
         }
     }
 
-    static final class Router implements RouterAdapter<Stores> {
+    @SaulContract(traces = 0, maxSteps = 0)
+    static final class MixedRouter extends Router {
+        MixedRouter() { super(false); }
+    }
+
+    static class Router implements RouterAdapter<Stores> {
         final boolean brokenIndex;
         int snapshots;
         int primaryReads;
