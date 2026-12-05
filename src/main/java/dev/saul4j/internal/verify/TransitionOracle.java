@@ -52,6 +52,15 @@ public final class TransitionOracle implements AutoCloseable {
         return ObligationExport.load(backend, bundle, machine);
     }
 
+    Map<String, Object> modelStep(Map<String, Object> state, String action, List<?> args) {
+        requireOpen();
+        Map<String, Object> result = object(JsonCodec.parse(backend.machineStep(bundle, machine,
+                JsonCodec.write(state), JsonCodec.write(Map.of("name", action, "args", args)))));
+        if (!result.containsKey("status")) throw new IllegalArgumentException("native model step: " + result);
+        if ("rejected".equals(result.get("status"))) result.putIfAbsent("state", state);
+        return result;
+    }
+
     public Replay newReplay() {
         requireOpen();
         long handle = backend.replayStart(bundle, machine);

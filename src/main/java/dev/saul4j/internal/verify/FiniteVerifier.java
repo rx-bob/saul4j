@@ -27,6 +27,14 @@ public final class FiniteVerifier {
         return exploration(oracle, profile, options).verify();
     }
 
+    /** Computes the live domain identity without enumerating any inputs. */
+    public static Map<String, Map<String, Map<String, Object>>> domains(
+            TransitionOracle oracle, ExecutionProfile profile, Options options) {
+        Exploration exploration = exploration(oracle, profile, options);
+        exploration.prepareDomains();
+        return Collections.unmodifiableMap(new LinkedHashMap<>(exploration.domainReport));
+    }
+
     private static Exploration exploration(TransitionOracle oracle, ExecutionProfile profile, Options options) {
         if (!profile.appliesTo(oracle.subject(), oracle.description())) {
             throw new IllegalArgumentException("Execution profile belongs to a different verification subject or machine description");

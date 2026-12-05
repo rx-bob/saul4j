@@ -70,6 +70,10 @@ final class PrimitiveBytecode {
         return result;
     }
 
+    Set<Class<?>> inspectedClasses() {
+        return Set.copyOf(classes.keySet());
+    }
+
     MethodNode method(Executable executable) {
         return member(executable).method;
     }

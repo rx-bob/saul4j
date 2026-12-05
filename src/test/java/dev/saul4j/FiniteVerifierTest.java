@@ -4,11 +4,15 @@ import dev.saul4j.internal.NativeLoader;
 import dev.saul4j.internal.verify.ExecutionProfile;
 import dev.saul4j.internal.verify.FiniteVerifier;
 import dev.saul4j.internal.verify.TransitionOracle;
+import dev.saul4j.internal.verify.VerificationEvidence;
+import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -138,6 +142,33 @@ class FiniteVerifierTest {
     }
 
     @Test
+    void replaysThirdRetryFromPortableEvidence(@TempDir Path temp) throws IOException {
+        var options = FiniteVerifier.Options.defaults().restrictBoolean("", "allow", true);
+        Path evidence = temp.resolve("retry.json");
+        try (TransitionOracle oracle = retry(BrokenRetry.class)) {
+            var profile = ExecutionProfile.inspect(oracle.subject(), oracle.description());
+            var result = FiniteVerifier.verify(oracle, profile, options);
+            assertEquals(3, ((List<?>) result.trace().get("steps")).size());
+            var witness = VerificationEvidence.reachable(oracle, result.domains(), result.trace());
+            Map<?, ?> bytecode = (Map<?, ?>) witness.get("bytecode");
+            Map<?, ?> hashes = (Map<?, ?>) bytecode.get("sha256");
+            assertTrue(hashes.containsKey(Closed.class.getName()), "actual thrown subtype must be fingerprinted");
+            VerificationEvidence.write(evidence, witness);
+            var replay = VerificationEvidence.replay(evidence, oracle, options);
+            assertEquals(VerificationEvidence.Status.CONFIRMED, replay.status, replay.detail);
+            assertEquals("field_mismatch", replay.expected.get("kind"));
+            assertEquals(VerificationEvidence.Status.UNCONFIRMED,
+                    VerificationEvidence.replay(evidence, oracle, FiniteVerifier.Options.defaults()).status);
+
+            var wrongTuple = Map.<String, Object>of("init_args", List.of(false), "steps", List.of());
+            VerificationEvidence.write(evidence, VerificationEvidence.reachable(oracle, result.domains(), wrongTuple));
+            replay = VerificationEvidence.replay(evidence, oracle, options);
+            assertEquals(VerificationEvidence.Status.UNCONFIRMED, replay.status);
+            assertTrue(replay.detail.contains("outside restricted domain"), replay.detail);
+        }
+    }
+
+    @Test
     void refusesProfileFromAnotherOracle() {
         try (TransitionOracle correct = retry(StableRetry.class); TransitionOracle faulty = retry(BrokenRetry.class)) {
             var profile = ExecutionProfile.inspect(correct.subject(), correct.description());
@@ -162,7 +193,7 @@ class FiniteVerifierTest {
     }
 
     @SaulContract(rejections = {
-            @SaulContract.Rejection(exception = Closed.class, reason = "closed"),
+            @SaulContract.Rejection(exception = RuntimeException.class, reason = "closed"),
             @SaulContract.Rejection(action = "retry", source = SaulContract.RejectionSource.FALSE_RETURN,
                     reason = "denied")
     })

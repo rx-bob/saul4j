@@ -170,6 +170,8 @@ public final class ExecutionProfile {
     public Map<String, InputDomain> constructorDomains() { return constructorDomains; }
     public Map<String, InputDomain> actionDomains(String action) { return actionDomains.get(action); }
 
+    Set<Class<?>> inspectedClasses() { return bytecode.inspectedClasses(); }
+
     MethodNode method(Executable operation) { return bytecode.method(operation); }
 
     static String fieldId(Field field) { return field.getDeclaringClass().getName() + "." + field.getName(); }
