@@ -9,7 +9,11 @@ repositories {
     mavenCentral()
 }
 
+val profileRuntime by configurations.creating
+configurations.compileOnly { extendsFrom(profileRuntime) }
+
 dependencies {
+    profileRuntime("org.ow2.asm:asm-tree:9.9")
     compileOnly("org.junit.jupiter:junit-jupiter-api:5.13.4")
     testImplementation("org.junit.jupiter:junit-jupiter:5.13.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.13.4")
@@ -65,6 +69,9 @@ tasks.jar {
     dependsOn(buildNative)
     into("META-INF/versions/22") { from(java22.output) }
     into("native") { from(nativeDir) }
+    from({ profileRuntime.map { zipTree(it) } }) {
+        include("org/objectweb/asm/**")
+    }
     manifest.attributes["Multi-Release"] = "true"
 }
 
