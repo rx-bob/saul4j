@@ -131,6 +131,41 @@ final class SymbolicVerifierTest {
         }
     }
 
+    @Test
+    void constructorAndAllActionsMustProveForTheSameClosedClass() throws IOException {
+        try (TransitionOracle healthy = oracle("Quota", QUOTA, Quota.class, QuotaMapping.class);
+             TransitionOracle broken = oracle("Quota", QUOTA, BrokenConstructor.class, QuotaMapping.class);
+             TransitionOracle account = account(Account.class, AccountMapping.class)) {
+            var sequence = verifier(healthy).verifyClass();
+            assertEquals(Status.VERIFIED, sequence.status(), sequence::detail);
+            assertEquals(SymbolicVerifier.Scope.CLASS, sequence.scope());
+            assertEquals(2, sequence.obligations().size());
+            assertTrue(sequence.obligations().stream().allMatch(SymbolicVerifier.Result::verified));
+
+            var constructor = verifier(broken).verifyClass();
+            assertEquals(Status.COUNTEREXAMPLE, constructor.status(), constructor::detail);
+            assertEquals(SymbolicVerifier.Scope.CONSTRUCTOR, constructor.obligations().getFirst().scope());
+            assertEquals(Status.COUNTEREXAMPLE, constructor.obligations().getFirst().status());
+            assertTrue(constructor.obligations().get(1).verified());
+
+            var sibling = verifier(account).verifyClass();
+            assertEquals(Status.COUNTEREXAMPLE, sibling.status(), sibling::detail);
+            assertTrue(sibling.obligations().stream().anyMatch(x -> "withdraw".equals(x.action()) && x.verified()));
+            assertTrue(sibling.obligations().stream().anyMatch(x -> "deposit".equals(x.action()) && !x.verified()));
+        }
+    }
+
+    @Test
+    void hiddenBooleanBeginsUnconstrainedForAMethodProof() throws IOException {
+        try (TransitionOracle oracle = oracle("Quota", QUOTA, HiddenQuota.class, QuotaMapping.class)) {
+            var result = verifier(oracle).verifyClass();
+            assertEquals(Status.COUNTEREXAMPLE, result.status(), result::detail);
+            assertTrue(result.obligations().getFirst().verified());
+            var method = result.obligations().get(1);
+            assertEquals(Boolean.FALSE, method.preState().get(HiddenQuota.class.getName() + ".initialized"));
+        }
+    }
+
     private static SymbolicVerifier verifier(TransitionOracle oracle) throws IOException {
         return new SymbolicVerifier(oracle, solver(), 10000);
     }
@@ -311,4 +346,75 @@ final class SymbolicVerifierTest {
         public void touch() {}
     }
 
+    private static final String QUOTA = """
+            machine Quota
+              field remaining: Nat(0..2)
+              init(initial: Nat(0..2))
+              action consume()
+              invariant :nonnegative do |q: Quota|
+                q.remaining >= 0
+              end
+            end
+            implement Quota
+              def init(initial: Nat(0..2)) : StepResult(Quota)
+                guard initial > 0, :empty
+                StepResult.accepted(Quota.new(remaining: initial))
+              end
+              on consume() do
+                guard self.remaining > 0, :empty
+                self.with(remaining: self.remaining - 1)
+              end
+            end
+            proof :nonnegative do
+              init do |initial|
+                qed
+              end
+              step do |q, act, ih|
+                case act
+                when QuotaAction.consume then qed
+                end
+              end
+            end
+            """;
+
+    @SaulContract(rejections = {
+            @SaulContract.Rejection(exception = IllegalArgumentException.class, reason = "empty"),
+            @SaulContract.Rejection(action = "consume", exception = IllegalArgumentException.class, reason = "empty")
+    })
+    static final class QuotaMapping {}
+
+    static final class Quota {
+        private int remaining;
+        @SaulInit Quota(int initial) {
+            if (initial == 0) throw new IllegalArgumentException();
+            remaining = initial;
+        }
+        public void consume() {
+            if (remaining == 0) throw new IllegalArgumentException();
+            remaining--;
+        }
+    }
+
+    static final class BrokenConstructor {
+        private int remaining;
+        @SaulInit BrokenConstructor(int initial) { remaining = initial; }
+        public void consume() {
+            if (remaining == 0) throw new IllegalArgumentException();
+            remaining--;
+        }
+    }
+
+    static final class HiddenQuota {
+        private int remaining;
+        private final boolean initialized;
+        @SaulInit HiddenQuota(int initial) {
+            if (initial == 0) throw new IllegalArgumentException();
+            remaining = initial;
+            initialized = remaining > 0;
+        }
+        public void consume() {
+            if (!initialized || remaining == 0) throw new IllegalArgumentException();
+            remaining--;
+        }
+    }
 }

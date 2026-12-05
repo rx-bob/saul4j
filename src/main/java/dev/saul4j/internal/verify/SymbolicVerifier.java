@@ -18,7 +18,7 @@ import java.util.stream.Collectors;
 /** Proves one direct binding obligation at a time over the full representable input domain. */
 public final class SymbolicVerifier {
     public enum Status { VERIFIED, COUNTEREXAMPLE, VACUOUS, UNSUPPORTED, TIMEOUT, UNKNOWN, SOLVER_FAILURE }
-    public enum Scope { METHOD }
+    public enum Scope { METHOD, CONSTRUCTOR, CLASS }
     public enum Difference { STATUS, REASON, STATE, CLOSURE, COVERAGE }
 
     public static final class Result {
@@ -92,6 +92,33 @@ public final class SymbolicVerifier {
         return prove(Scope.METHOD, action, domains, profile.actionProblems(action));
     }
 
+    public Result constructor() {
+        return prove(Scope.CONSTRUCTOR, null, profile.constructorDomains(), profile.constructorProblems());
+    }
+
+    public Result verifyClass() {
+        List<Result> obligations = new ArrayList<>();
+        obligations.add(constructor());
+        for (String action : subject.actions().keySet().stream().sorted().collect(Collectors.toList())) obligations.add(method(action));
+        Status status = Status.VERIFIED;
+        String detail = "All constructor and action obligations discharged over the stated domain";
+        if (!profile.classEligible()) {
+            status = Status.UNSUPPORTED;
+            detail = String.join("; ", profile.classProblems());
+        } else {
+            for (Result obligation : obligations) {
+                if (!obligation.verified()) {
+                    status = obligation.status();
+                    detail = "Failed " + (obligation.action() == null ? "constructor" : obligation.action())
+                            + " obligation: " + obligation.detail();
+                    break;
+                }
+            }
+        }
+        return new Result(status, Scope.CLASS, null, detail, null, Map.of(), List.of(), Map.of(),
+                profile.assumptions(), obligations, Map.of(), Map.of());
+    }
+
     private Result prove(Scope scope, String action, Map<String, InputDomain> domains, List<String> problems) {
         if (!problems.isEmpty()) return status(Status.UNSUPPORTED, scope, action, String.join("; ", problems), domains);
         try {
@@ -154,12 +181,19 @@ public final class SymbolicVerifier {
             Map<Field, String> javaPre = new LinkedHashMap<>();
             Map<String, Scalar> modelPre = new LinkedHashMap<>();
             for (Field field : profile.concreteFields()) {
-                Scalar value = variable(InputDomain.primitive(field.getType()));
-                inputFields.put(field, value);
-                javaPre.put(field, stackValue(value));
+                if (scope == Scope.CONSTRUCTOR) {
+                    // JVM allocation zeroes every primitive field before construction.
+                    javaPre.put(field, "0");
+                } else {
+                    Scalar value = variable(InputDomain.primitive(field.getType()));
+                    inputFields.put(field, value);
+                    javaPre.put(field, stackValue(value));
+                }
             }
-            projected.forEach((name, field) -> modelPre.put(name, inputFields.get(field)));
-            smt.assume(smt.and(validState(modelPre), model.invariant(modelPre)));
+            if (scope == Scope.METHOD) {
+                projected.forEach((name, field) -> modelPre.put(name, inputFields.get(field)));
+                smt.assume(smt.and(validState(modelPre), model.invariant(modelPre)));
+            }
             for (InputDomain domain : domains.values()) inputs.add(variable(domain));
 
             if (!smt.check(solver, timeoutMillis, "true", false).satisfiable) {
@@ -186,7 +220,9 @@ public final class SymbolicVerifier {
             Map<String, Scalar> actualFields = observeJavaFields(javaExits);
             Smt.Answer answer = smt.check(solver, timeoutMillis, smt.or(failing), true);
             if (!answer.satisfiable) {
-                return status(Status.VERIFIED, scope, action, "Conditional method obligation discharged", domains);
+                String claim = scope == Scope.CONSTRUCTOR ? "Constructor obligation discharged"
+                        : "Conditional method obligation discharged";
+                return status(Status.VERIFIED, scope, action, claim, domains);
             }
 
             Difference kind = Difference.values()[index(answer, difference)];
@@ -217,6 +253,7 @@ public final class SymbolicVerifier {
                 add(failing, discriminator, Difference.REASON, selected);
                 return;
             }
+            if (scope == Scope.CONSTRUCTOR && !expected.accepted) return;
             Map<String, Scalar> observed = project(actual);
             List<String> matches = new ArrayList<>();
             observed.forEach((name, value) -> matches.add(smt.term("Bool", "=",
