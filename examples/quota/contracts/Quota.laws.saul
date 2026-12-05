@@ -1,0 +1,20 @@
+machine Quota
+  field remaining: Nat(0..2)
+  field declined: Bool
+  init(initial: Nat(0..2))
+  action take()
+end
+
+implement Quota
+  def init(initial: Nat(0..2)) : StepResult(Quota)
+    StepResult.accepted(Quota.new(remaining: initial, declined: false))
+  end
+
+  on take() do
+    if self.remaining == 0
+      reject :empty, self.with(declined: true)
+    else
+      self.with(remaining: self.remaining - 1)
+    end
+  end
+end

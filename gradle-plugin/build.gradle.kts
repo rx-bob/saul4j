@@ -38,3 +38,10 @@ tasks.processTestResources {
         into("contracts")
     }
 }
+
+tasks.processTestResources {
+    from(rootProject.file("examples/quota")) {
+        include("build.gradle", "contracts/**", "src/**")
+        into("quota-consumer")
+    }
+}

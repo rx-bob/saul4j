@@ -1,0 +1,18 @@
+plugins { id 'dev.saul4j' }
+
+saul {
+    resourceRoot.set(layout.projectDirectory.dir('contracts'))
+    verifications {
+        create('Quota') {
+            subjectClass.set('example.Quota')
+            engine.set(providers.gradleProperty('engine').orElse('both'))
+            solver.set(providers.gradleProperty('solver').orElse('z3'))
+        }
+    }
+}
+
+if (providers.gradleProperty('saulReplay').isPresent()) {
+    saul.verifications.named('Quota') {
+        replayFile.set(layout.projectDirectory.file(providers.gradleProperty('saulReplay').get()))
+    }
+}
