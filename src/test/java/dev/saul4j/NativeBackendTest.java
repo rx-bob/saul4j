@@ -22,17 +22,55 @@ final class NativeBackendTest {
             NativeBackend automatic = NativeLoader.load();
             assertEquals(Runtime.version().feature() >= 22 ? "PanamaBackend" : "JniBackend",
                     automatic.getClass().getSimpleName());
+            exerciseFrontier(automatic);
             Map<?, ?> verdict = exercise(automatic);
             if (Runtime.version().feature() >= 22) {
                 System.setProperty("saul4j.backend", "jni");
                 NativeBackend jni = NativeLoader.load();
                 assertEquals("JniBackend", jni.getClass().getSimpleName());
+                exerciseFrontier(jni);
                 assertEquals(verdict, exercise(jni));
             }
         } finally {
             if (previous == null) System.clearProperty("saul4j.backend");
             else System.setProperty("saul4j.backend", previous);
         }
+    }
+
+    private static void exerciseFrontier(NativeBackend backend) {
+        long frontier = backend.frontierStart(2, 3);
+        assertNotEquals(0, frontier);
+        try {
+            assertTrue(backend.frontierReserve(frontier, 2));
+            assertFalse(backend.frontierReserve(frontier, 2));
+            assertTrue(backend.frontierReserve(frontier, 1));
+            Map<?, ?> first = result(backend.frontierVisit(frontier, -1, bytes("[0]"), bytes("m"), bytes("h")));
+            assertEquals("inserted", first.get("kind"));
+            long root = ((Number) first.get("id")).longValue();
+            assertEquals("duplicate", result(backend.frontierVisit(frontier, -1, bytes("[1]"), bytes("m"), bytes("h"))).get("kind"));
+            assertEquals(root, backend.frontierNext(frontier));
+            Map<?, ?> child = result(backend.frontierVisit(frontier, root, bytes("{\"name\":\"take\",\"args\":[]}"), bytes("m"), bytes("h2")));
+            assertEquals("inserted", child.get("kind"));
+            long id = ((Number) child.get("id")).longValue();
+            assertEquals(List.of(List.of(0L), Map.of("name", "take", "args", List.of())),
+                    JsonCodec.parse(backend.frontierPath(frontier, id)));
+            assertEquals(false, result(backend.frontierVisit(frontier, id, bytes("{}"), bytes("new"), bytes("new"))).get("ok"));
+            assertEquals("limit", result(backend.frontierVisit(frontier, root, bytes("{}"), bytes("new"), bytes("new"))).get("kind"));
+            assertEquals(id, backend.frontierNext(frontier));
+            assertEquals(-1, backend.frontierNext(frontier));
+        } finally { backend.frontierFree(frontier); }
+        // Freeing an unfinished session must not affect another session.
+        long cancelled = backend.frontierStart(1, 1);
+        assertNotEquals(0, cancelled);
+        backend.frontierFree(cancelled);
+        long tuples = backend.finiteTuplesStart(bytes("[{\"type\":\"int\",\"min\":\"9223372036854775808\",\"max\":\"9223372036854775809\"},{\"type\":\"bool\",\"min\":false,\"max\":true}]"));
+        assertNotEquals(0, tuples);
+        try {
+            Map<?, ?> one = result(backend.finiteTuplesNext(tuples));
+            assertEquals(false, one.get("done"));
+            assertEquals(List.of(new java.math.BigInteger("9223372036854775808"), false), one.get("values"));
+            assertEquals(List.of(new java.math.BigInteger("9223372036854775808"), true), result(backend.finiteTuplesNext(tuples)).get("values"));
+        } finally { backend.finiteTuplesFree(tuples); }
     }
 
     private static Map<?, ?> exercise(NativeBackend backend) throws IOException {

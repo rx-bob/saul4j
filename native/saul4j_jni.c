@@ -298,3 +298,53 @@ JNIEXPORT void JNICALL JNI_METHOD(bundleFree)(JNIEnv *env, jobject self, jlong b
     (void)self;
     saul_bundle_free((SaulBundle *)(intptr_t)bundle);
 }
+
+JNIEXPORT jlong JNICALL JNI_METHOD(frontierStart)(JNIEnv *env, jobject self, jint states, jlong work) {
+    (void)env; (void)self;
+    if (states < 0 || work < 0) return 0;
+    return (jlong)(intptr_t)saul_frontier_start((uint32_t)states, (uint64_t)work);
+}
+JNIEXPORT jboolean JNICALL JNI_METHOD(frontierReserve)(JNIEnv *env, jobject self, jlong frontier, jlong amount) {
+    (void)env; (void)self;
+    return amount >= 0 && saul_frontier_reserve((SaulFrontier *)(intptr_t)frontier, (uint64_t)amount);
+}
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(frontierVisit)(JNIEnv *env, jobject self, jlong frontier, jlong parent,
+    jbyteArray input, jbyteArray model, jbyteArray host) {
+    (void)self;
+    Input inputs[] = { {.array=input}, {.array=model}, {.array=host} };
+    bool read = read_inputs(env, inputs, 3);
+    SaulBytes output = {0};
+    if (read) output = saul_frontier_visit((SaulFrontier *)(intptr_t)frontier, (int64_t)parent,
+        inputs[0].bytes, inputs[1].bytes, inputs[2].bytes);
+    release_inputs(env, inputs, 3);
+    return read ? copy_output(env, output) : NULL;
+}
+JNIEXPORT jlong JNICALL JNI_METHOD(frontierNext)(JNIEnv *env, jobject self, jlong frontier) {
+    (void)env; (void)self;
+    return (jlong)saul_frontier_next((SaulFrontier *)(intptr_t)frontier);
+}
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(frontierPath)(JNIEnv *env, jobject self, jlong frontier, jlong node) {
+    (void)self;
+    return copy_output(env, saul_frontier_path((SaulFrontier *)(intptr_t)frontier, (uint64_t)node));
+}
+JNIEXPORT void JNICALL JNI_METHOD(frontierFree)(JNIEnv *env, jobject self, jlong frontier) {
+    (void)env; (void)self;
+    saul_frontier_free((SaulFrontier *)(intptr_t)frontier);
+}
+
+JNIEXPORT jlong JNICALL JNI_METHOD(finiteTuplesStart)(JNIEnv *env, jobject self, jbyteArray domain) {
+    (void)self;
+    Input input = {.array=domain};
+    SaulFiniteTuples *tuples = NULL;
+    if (read_inputs(env, &input, 1)) tuples = saul_finite_tuples_start(input.bytes);
+    release_inputs(env, &input, 1);
+    return (jlong)(intptr_t)tuples;
+}
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(finiteTuplesNext)(JNIEnv *env, jobject self, jlong tuples) {
+    (void)self;
+    return copy_output(env, saul_finite_tuples_next((SaulFiniteTuples *)(intptr_t)tuples));
+}
+JNIEXPORT void JNICALL JNI_METHOD(finiteTuplesFree)(JNIEnv *env, jobject self, jlong tuples) {
+    (void)env; (void)self;
+    saul_finite_tuples_free((SaulFiniteTuples *)(intptr_t)tuples);
+}

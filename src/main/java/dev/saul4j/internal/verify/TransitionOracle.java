@@ -43,6 +43,8 @@ public final class TransitionOracle implements AutoCloseable {
         }
     }
 
+    NativeBackend backend() { requireOpen(); return backend; }
+
     public String machine() { return (String) description.get("machine"); }
     public Map<String, Object> description() { return description; }
     public VerificationSubject subject() { return subject; }

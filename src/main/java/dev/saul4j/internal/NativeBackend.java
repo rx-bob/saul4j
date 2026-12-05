@@ -4,6 +4,15 @@ package dev.saul4j.internal;
 public interface NativeBackend {
     long bundleCompile(byte[] lawsName, byte[] lawsSource, byte[] proofName, byte[] proofSource);
     byte[] bundleVerify(long bundle);
+    long finiteTuplesStart(byte[] domain);
+    byte[] finiteTuplesNext(long tuples);
+    void finiteTuplesFree(long tuples);
+    long frontierStart(int maxStates, long maxWork);
+    boolean frontierReserve(long frontier, long amount);
+    byte[] frontierVisit(long frontier, long parent, byte[] input, byte[] modelKey, byte[] hostKey);
+    long frontierNext(long frontier);
+    byte[] frontierPath(long frontier, long node);
+    void frontierFree(long frontier);
     byte[] machineDescribe(long bundle, byte[] machine);
     byte[] machineExportObligations(long bundle, byte[] machine, int version);
     byte[] machineInit(long bundle, byte[] machine, byte[] args);

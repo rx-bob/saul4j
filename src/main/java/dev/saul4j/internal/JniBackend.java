@@ -7,6 +7,15 @@ public final class JniBackend implements NativeBackend {
 
     @Override public native long bundleCompile(byte[] lawsName, byte[] lawsSource, byte[] proofName, byte[] proofSource);
     @Override public native byte[] bundleVerify(long bundle);
+    @Override public native long finiteTuplesStart(byte[] domain);
+    @Override public native byte[] finiteTuplesNext(long tuples);
+    @Override public native void finiteTuplesFree(long tuples);
+    @Override public native long frontierStart(int maxStates, long maxWork);
+    @Override public native boolean frontierReserve(long frontier, long amount);
+    @Override public native byte[] frontierVisit(long frontier, long parent, byte[] input, byte[] modelKey, byte[] hostKey);
+    @Override public native long frontierNext(long frontier);
+    @Override public native byte[] frontierPath(long frontier, long node);
+    @Override public native void frontierFree(long frontier);
     @Override public native byte[] machineDescribe(long bundle, byte[] machine);
     @Override public native byte[] machineExportObligations(long bundle, byte[] machine, int version);
     @Override public native byte[] machineInit(long bundle, byte[] machine, byte[] args);

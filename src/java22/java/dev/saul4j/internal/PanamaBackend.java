@@ -73,6 +73,21 @@ final class PanamaBackend implements NativeBackend {
                 .orElse(null);
     }
 
+    private static final class TupleFunctions {
+        static final MethodHandle START = Functions.bind("finite_tuples_start", FunctionDescriptor.of(ValueLayout.ADDRESS, BYTES));
+        static final MethodHandle NEXT = Functions.result("finite_tuples_next", ValueLayout.ADDRESS);
+        static final MethodHandle FREE = Functions.bind("finite_tuples_free", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+    }
+
+    private static final class FrontierFunctions {
+        static final MethodHandle START = Functions.bind("frontier_start", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG));
+        static final MethodHandle RESERVE = Functions.bind("frontier_reserve", FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+        static final MethodHandle VISIT = Functions.result("frontier_visit", ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, BYTES, BYTES, BYTES);
+        static final MethodHandle NEXT = Functions.bind("frontier_next", FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
+        static final MethodHandle PATH = Functions.result("frontier_path", ValueLayout.ADDRESS, ValueLayout.JAVA_LONG);
+        static final MethodHandle FREE = Functions.bind("frontier_free", FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+    }
+
     private static Object invoke(MethodHandle method, Object... args) {
         try {
             return method.invokeWithArguments(args);
@@ -124,6 +139,46 @@ final class PanamaBackend implements NativeBackend {
         try (Arena arena = Arena.ofConfined()) {
             return copy((MemorySegment) invoke(Functions.VERIFY, arena, MemorySegment.ofAddress(bundle)));
         }
+    }
+
+    @Override public long finiteTuplesStart(byte[] domain) {
+        try (Arena arena = Arena.ofConfined()) {
+            return ((MemorySegment) invoke(TupleFunctions.START, bytes(arena, domain))).address();
+        }
+    }
+    @Override public byte[] finiteTuplesNext(long tuples) {
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(TupleFunctions.NEXT, arena, MemorySegment.ofAddress(tuples)));
+        }
+    }
+    @Override public void finiteTuplesFree(long tuples) {
+        invoke(TupleFunctions.FREE, MemorySegment.ofAddress(tuples));
+    }
+
+    @Override public long frontierStart(int maxStates, long maxWork) {
+        if (maxStates < 0 || maxWork < 0) throw new IllegalArgumentException("negative frontier limits");
+        return ((MemorySegment) invoke(FrontierFunctions.START, maxStates, maxWork)).address();
+    }
+    @Override public boolean frontierReserve(long frontier, long amount) {
+        if (amount < 0) throw new IllegalArgumentException("negative work");
+        return (boolean) invoke(FrontierFunctions.RESERVE, MemorySegment.ofAddress(frontier), amount);
+    }
+    @Override public byte[] frontierVisit(long frontier, long parent, byte[] input, byte[] modelKey, byte[] hostKey) {
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(FrontierFunctions.VISIT, arena, MemorySegment.ofAddress(frontier), parent,
+                    bytes(arena, input), bytes(arena, modelKey), bytes(arena, hostKey)));
+        }
+    }
+    @Override public long frontierNext(long frontier) {
+        return (long) invoke(FrontierFunctions.NEXT, MemorySegment.ofAddress(frontier));
+    }
+    @Override public byte[] frontierPath(long frontier, long node) {
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(FrontierFunctions.PATH, arena, MemorySegment.ofAddress(frontier), node));
+        }
+    }
+    @Override public void frontierFree(long frontier) {
+        invoke(FrontierFunctions.FREE, MemorySegment.ofAddress(frontier));
     }
 
     @Override public byte[] machineDescribe(long bundle, byte[] machine) {

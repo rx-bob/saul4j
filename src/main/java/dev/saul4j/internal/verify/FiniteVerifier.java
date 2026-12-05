@@ -1,5 +1,7 @@
 package dev.saul4j.internal.verify;
 
+import dev.saul4j.internal.NativeBackend;
+import dev.saul4j.internal.JsonCodec;
 import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
@@ -45,8 +47,9 @@ public final class FiniteVerifier {
     private static final class Exploration {
         private final TransitionOracle oracle;
         private final ExecutionProfile profile;
-        private final Deque<Node> frontier = new ArrayDeque<>();
-        private final Set<StatePair> visited = new HashSet<>();
+        private final NativeBackend backend;
+        private long frontier;
+        private int visitedStates;
         private final Options options;
         private final Map<String, Map<String, Map<String, Object>>> domainReport = new LinkedHashMap<>();
         private final List<String> domainProblems = new ArrayList<>();
@@ -57,6 +60,7 @@ public final class FiniteVerifier {
 
         Exploration(TransitionOracle oracle, ExecutionProfile profile, Options options) {
             this.oracle = oracle;
+            this.backend = oracle.backend();
             this.profile = profile;
             this.options = Objects.requireNonNull(options);
         }
@@ -104,47 +108,55 @@ public final class FiniteVerifier {
             if (!profile.classEligible()) return result(Status.UNSUPPORTED, null, null, profile.classProblems());
             Map<String, List<Range>> domains = prepareDomains();
             if (!domainProblems.isEmpty()) return result(Status.UNSUPPORTED, null, null, domainProblems);
-
-            var roots = new Tuples(domains.get(""));
-            for (List<?> args = roots.next(); args != null; args = roots.next()) {
-                if (!reserveWork(1)) return limit("Work limit reached with pending initialization");
-                try (TransitionOracle.Replay replay = oracle.newReplay()) {
-                    var comparison = replay.initialize(args);
-                    checkedInitializations++;
-                    Node root = new Node(null, null, args);
-                    if (!comparison.matched()) return result(Status.MISMATCH, root, comparison, List.of());
-                    if (comparison.accepted() && !enqueue(root, replay, comparison)) {
-                        return limit("State limit reached with an unexpanded initial state");
-                    }
-                }
-            }
-
-            while (!frontier.isEmpty()) {
-                Node parent = frontier.removeFirst();
-                for (var operation : domains.entrySet()) {
-                    String action = operation.getKey();
-                    if (action.isEmpty()) continue;
-                    var inputs = new Tuples(operation.getValue());
-                    for (List<?> args = inputs.next(); args != null; args = inputs.next()) {
-                        if (!reserveWork(parent.depth + 2L)) return limit("Work limit reached with a pending action");
-                        Node child = new Node(parent, new Edge(action, args), parent.initArgs);
+            frontier = backend.frontierStart(options.maxStates, options.maxWork);
+            if (frontier == 0) throw new IllegalStateException("libsaul could not allocate a finite frontier");
+            try {
+                try (var roots = new Tuples(backend, domains.get(""))) {
+                    for (List<?> args = roots.next(); args != null; args = roots.next()) {
+                        if (!reserveWork(1)) return limit("Work limit reached with pending initialization");
                         try (TransitionOracle.Replay replay = oracle.newReplay()) {
-                            materialize(replay, parent);
-                            var comparison = replay.step(action, args);
-                            checkedActions++;
-                            if (!comparison.matched()) return result(Status.MISMATCH, child, comparison, List.of());
-                            if (!enqueue(child, replay, comparison)) {
-                                return limit("State limit reached with an unexpanded successor");
+                            var comparison = replay.initialize(args);
+                            checkedInitializations++;
+                            Node root = new Node(null, null, args);
+                            if (!comparison.matched()) return result(Status.MISMATCH, root, comparison, List.of());
+                            if (comparison.accepted() && !enqueue(-1, args, replay, comparison)) {
+                                return limit("State limit reached with an unexpanded initial state");
                             }
                         }
                     }
                 }
+                long id;
+                while ((id = backend.frontierNext(frontier)) >= 0) {
+                    Node parent = path(id);
+                    for (var operation : domains.entrySet()) {
+                        String action = operation.getKey();
+                        if (action.isEmpty()) continue;
+                        try (var inputs = new Tuples(backend, operation.getValue())) {
+                            for (List<?> args = inputs.next(); args != null; args = inputs.next()) {
+                                if (!reserveWork(parent.depth + 2L)) return limit("Work limit reached with a pending action");
+                                Node child = new Node(parent, new Edge(action, args), parent.initArgs);
+                                try (TransitionOracle.Replay replay = oracle.newReplay()) {
+                                    materialize(replay, parent);
+                                    var comparison = replay.step(action, args);
+                                    checkedActions++;
+                                    if (!comparison.matched()) return result(Status.MISMATCH, child, comparison, List.of());
+                                    if (!enqueue(id, Map.of("name", action, "args", args), replay, comparison)) {
+                                        return limit("State limit reached with an unexpanded successor");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return result(restricted ? Status.BOUNDED : Status.VERIFIED, null, null, List.of());
+            } finally {
+                backend.frontierFree(frontier);
+                frontier = 0;
             }
-            return result(restricted ? Status.BOUNDED : Status.VERIFIED, null, null, List.of());
         }
 
         private boolean reserveWork(long amount) {
-            if (amount > options.maxWork - workUsed) return false;
+            if (!backend.frontierReserve(frontier, amount)) return false;
             workUsed += amount;
             return true;
         }
@@ -153,21 +165,47 @@ public final class FiniteVerifier {
             return result(Status.INCOMPLETE, null, null, List.of(diagnostic));
         }
 
-        private boolean enqueue(Node node, TransitionOracle.Replay replay, TransitionOracle.Result outcome) {
+        private boolean enqueue(long parent, Object input, TransitionOracle.Replay replay, TransitionOracle.Result outcome) {
             List<Object> javaState = new ArrayList<>();
             for (Field field : profile.concreteFields()) {
                 try {
-                    javaState.add(field.get(replay.subject()));
+                    Object value = field.get(replay.subject());
+                    javaState.add(value instanceof Character ? (int) (Character) value : value);
                 } catch (IllegalAccessException failure) {
                     throw new IllegalStateException("Cannot read concrete state field " + field, failure);
                 }
             }
-            StatePair pair = new StatePair(List.copyOf(javaState), outcome.modelState());
-            if (visited.contains(pair)) return true;
-            if (visited.size() >= options.maxStates) return false;
-            visited.add(pair);
-            frontier.addLast(node);
+            Object decoded = JsonCodec.parse(backend.frontierVisit(frontier, parent, JsonCodec.write(input),
+                    JsonCodec.write(outcome.modelState()), JsonCodec.write(javaState)));
+            if (!(decoded instanceof Map<?, ?>)) throw new IllegalStateException("Malformed frontier visit: " + decoded);
+            Map<?, ?> reply = (Map<?, ?>) decoded;
+            if (!Boolean.TRUE.equals(reply.get("ok"))) throw new IllegalStateException("Native frontier visit: " + reply);
+            String kind = (String) reply.get("kind");
+            if ("limit".equals(kind)) return false;
+            if ("inserted".equals(kind)) visitedStates++;
+            else if (!"duplicate".equals(kind)) throw new IllegalStateException("Unknown frontier result: " + reply);
             return true;
+        }
+
+        private Node path(long id) {
+            Object decoded = JsonCodec.parse(backend.frontierPath(frontier, id));
+            if (!(decoded instanceof List<?>) || ((List<?>) decoded).isEmpty()) {
+                throw new IllegalStateException("Malformed frontier path: " + decoded);
+            }
+            List<?> parts = (List<?>) decoded;
+            List<?> init = numericArguments((List<?>) parts.get(0));
+            Node node = new Node(null, null, init);
+            for (int i = 1; i < parts.size(); i++) {
+                Map<?, ?> action = (Map<?, ?>) parts.get(i);
+                node = new Node(node, new Edge((String) action.get("name"), numericArguments((List<?>) action.get("args"))), init);
+            }
+            return node;
+        }
+
+        private static List<?> numericArguments(List<?> values) {
+            List<Object> result = new ArrayList<>();
+            for (Object value : values) result.add(value instanceof Long ? BigInteger.valueOf((Long) value) : value);
+            return List.copyOf(result);
         }
 
         private static void materialize(TransitionOracle.Replay replay, Node node) {
@@ -183,57 +221,44 @@ public final class FiniteVerifier {
         }
 
         private Result result(Status status, Node witness, TransitionOracle.Result failure, List<String> diagnostics) {
-            return new Result(status, witness == null ? null : witness.trace(), failure, visited.size(),
+            return new Result(status, witness == null ? null : witness.trace(), failure, visitedStates,
                     checkedInitializations, checkedActions, diagnostics, oracle.machine(), oracle.contractId(),
                     oracle.subject().subjectType().getName(), workUsed, options, domainReport);
         }
     }
 
-    /** Odometer over ordered parameters, with the last parameter varying fastest. */
-    private static final class Tuples {
-        private final List<Range> domains;
-        private final List<Object> values = new ArrayList<>();
-        private boolean exhausted;
+    /** Lazy native product iterator; each run owns and closes its handle. */
+    private static final class Tuples implements AutoCloseable {
+        private final NativeBackend backend;
+        private long handle;
 
-        Tuples(List<Range> parameters) {
-            domains = List.copyOf(parameters);
-            for (Range domain : domains) values.add(domain.minimum);
+        Tuples(NativeBackend backend, List<Range> parameters) {
+            this.backend = backend;
+            List<Map<String, Object>> domains = new ArrayList<>();
+            for (Range range : parameters) {
+                boolean bool = range.minimum instanceof Boolean;
+                domains.add(Map.of("type", bool ? "bool" : "int",
+                        "min", bool ? range.minimum : range.minimum.toString(),
+                        "max", bool ? range.maximum : range.maximum.toString()));
+            }
+            handle = backend.finiteTuplesStart(JsonCodec.write(domains));
+            if (handle == 0) throw new IllegalStateException("libsaul could not start finite tuple enumeration");
         }
 
         List<?> next() {
-            if (exhausted) return null;
-            List<?> tuple = List.copyOf(values);
-            for (int i = values.size() - 1; i >= 0; i--) {
-                Range domain = domains.get(i);
-                Object value = values.get(i);
-                if (!domain.maximum.equals(value)) {
-                    values.set(i, value instanceof Boolean ? true : ((BigInteger) value).add(BigInteger.ONE));
-                    return tuple;
-                }
-                values.set(i, domain.minimum);
+            Object decoded = JsonCodec.parse(backend.finiteTuplesNext(handle));
+            if (!(decoded instanceof Map<?, ?>)) throw new IllegalStateException("Malformed tuple reply: " + decoded);
+            Map<?, ?> reply = (Map<?, ?>) decoded;
+            if (!Boolean.TRUE.equals(reply.get("ok"))) throw new IllegalStateException("Native tuple enumeration: " + reply);
+            if (Boolean.TRUE.equals(reply.get("done"))) return null;
+            if (!Boolean.FALSE.equals(reply.get("done")) || !(reply.get("values") instanceof List<?>)) {
+                throw new IllegalStateException("Malformed tuple reply: " + reply);
             }
-            exhausted = true;
-            return tuple;
-        }
-    }
-
-    private static final class StatePair {
-        private final List<Object> javaState;
-        private final Map<String, Object> modelState;
-
-        StatePair(List<Object> javaState, Map<String, Object> modelState) {
-            this.javaState = javaState;
-            this.modelState = modelState;
+            return Exploration.numericArguments((List<?>) reply.get("values"));
         }
 
-        @Override public boolean equals(Object other) {
-            if (!(other instanceof StatePair)) return false;
-            StatePair pair = (StatePair) other;
-            return javaState.equals(pair.javaState) && modelState.equals(pair.modelState);
-        }
-
-        @Override public int hashCode() {
-            return 31 * javaState.hashCode() + modelState.hashCode();
+        @Override public void close() {
+            if (handle != 0) { backend.finiteTuplesFree(handle); handle = 0; }
         }
     }
 
