@@ -4,6 +4,7 @@ import dev.saul4j.internal.NativeLoader;
 import dev.saul4j.internal.verify.ExecutionProfile;
 import dev.saul4j.internal.verify.FiniteVerifier;
 import dev.saul4j.internal.verify.TransitionOracle;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -63,17 +64,86 @@ class FiniteVerifierTest {
     }
 
     @Test
+    void distinguishesCompleteAndRestrictedClosureFromPendingWork() {
+        var complete = verifyRange(StableRange.class, FiniteVerifier.Options.defaults());
+        assertEquals(FiniteVerifier.Status.VERIFIED, complete.status());
+        assertEquals(2, complete.visitedStates());
+        assertEquals(4, complete.checkedActions());
+        assertTrue(complete.frontierClosed());
+
+        var options = FiniteVerifier.Options.defaults().restrictRange("set", "value", BigInteger.ZERO, BigInteger.ZERO);
+        var restricted = verifyRange(StableRange.class, options);
+        assertEquals(FiniteVerifier.Status.BOUNDED, restricted.status());
+        assertEquals(1, restricted.visitedStates());
+        assertEquals(1, restricted.checkedActions());
+        assertTrue(restricted.frontierClosed());
+        assertEquals(false, restricted.domains().get("set").get("value").get("completeModelDomain"));
+
+        var capped = verifyRange(StableRange.class, FiniteVerifier.Options.defaults().limits(1, 100));
+        assertEquals(FiniteVerifier.Status.INCOMPLETE, capped.status());
+        assertEquals(1, capped.visitedStates());
+        assertEquals(2, capped.checkedActions());
+        assertFalse(capped.frontierClosed());
+
+        var stopped = verifyRange(StableRange.class, FiniteVerifier.Options.defaults().limits(10, 3));
+        assertEquals(FiniteVerifier.Status.INCOMPLETE, stopped.status());
+        assertEquals(3, stopped.workUsed());
+        assertFalse(stopped.frontierClosed());
+    }
+
+    @Test
+    void retainsMismatchOnLastAllowedAction() {
+        var result = verifyRange(BrokenRange.class, FiniteVerifier.Options.defaults().limits(1, 5));
+        assertEquals(FiniteVerifier.Status.MISMATCH, result.status());
+        assertEquals(5, result.workUsed());
+        assertEquals(2, result.checkedActions());
+        assertEquals(Map.of("init_args", List.of(), "steps", List.of(
+                Map.of("action", Map.of("name", "set", "args", List.of(BigInteger.ONE))))), result.trace());
+    }
+
+    private static FiniteVerifier.Result verifyRange(Class<?> subject, FiniteVerifier.Options options) {
+        String source = """
+                machine Range
+                  field stored: Nat(0..1)
+                  init()
+                  action set(value: Nat(0..1))
+                end
+
+                implement Range
+                  def init(): StepResult(Range)
+                    StepResult.accepted(Range.new(stored: 0))
+                  end
+
+                  on set(value: Nat(0..1)) do
+                    self.with(stored: value)
+                  end
+                end
+                """;
+        try (TransitionOracle oracle = new TransitionOracle(NativeLoader.load(), "Range.saul",
+                source.getBytes(StandardCharsets.UTF_8), null, null, "Range", subject, subject)) {
+            return FiniteVerifier.verify(oracle, ExecutionProfile.inspect(oracle.subject(), oracle.description()), options);
+        }
+    }
+
+    static final class StableRange {
+        private int stored;
+        @SaulInit StableRange() {}
+        public void set(int value) { stored = value; }
+    }
+
+    static final class BrokenRange {
+        private int stored;
+        @SaulInit BrokenRange() {}
+        public void set(int value) {}
+    }
+
+    @Test
     void refusesProfileFromAnotherOracle() {
         try (TransitionOracle correct = retry(StableRetry.class); TransitionOracle faulty = retry(BrokenRetry.class)) {
             var profile = ExecutionProfile.inspect(correct.subject(), correct.description());
             var failure = assertThrows(IllegalArgumentException.class, () -> FiniteVerifier.verify(faulty, profile));
             assertTrue(failure.getMessage().contains("different verification subject"), failure.getMessage());
         }
-    }
-
-    private static TransitionOracle retry(Class<?> subject) {
-        return new TransitionOracle(NativeLoader.load(), "Retry.saul", RETRY.getBytes(StandardCharsets.UTF_8),
-                null, null, "Retry", subject, Mapping.class);
     }
 
     private static Map<String, Object> retryStep() {
@@ -84,6 +154,11 @@ class FiniteVerifierTest {
         try (TransitionOracle oracle = retry(subject)) {
             return FiniteVerifier.verify(oracle, ExecutionProfile.inspect(oracle.subject(), oracle.description()));
         }
+    }
+
+    private static TransitionOracle retry(Class<?> subject) {
+        return new TransitionOracle(NativeLoader.load(), "Retry.saul", RETRY.getBytes(StandardCharsets.UTF_8),
+                null, null, "Retry", subject, Mapping.class);
     }
 
     @SaulContract(rejections = {

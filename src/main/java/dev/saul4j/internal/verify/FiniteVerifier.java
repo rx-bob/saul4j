@@ -4,11 +4,13 @@ import java.lang.reflect.Field;
 import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /** Breadth-first exploration of a closed Java subject and its native model. */
@@ -18,10 +20,18 @@ public final class FiniteVerifier {
     private FiniteVerifier() {}
 
     public static Result verify(TransitionOracle oracle, ExecutionProfile profile) {
+        return verify(oracle, profile, Options.defaults());
+    }
+
+    public static Result verify(TransitionOracle oracle, ExecutionProfile profile, Options options) {
+        return exploration(oracle, profile, options).verify();
+    }
+
+    private static Exploration exploration(TransitionOracle oracle, ExecutionProfile profile, Options options) {
         if (!profile.appliesTo(oracle.subject(), oracle.description())) {
             throw new IllegalArgumentException("Execution profile belongs to a different verification subject or machine description");
         }
-        return new Exploration(oracle, profile).verify();
+        return new Exploration(oracle, profile, options);
     }
 
     private static final class Exploration {
@@ -29,62 +39,113 @@ public final class FiniteVerifier {
         private final ExecutionProfile profile;
         private final Deque<Node> frontier = new ArrayDeque<>();
         private final Set<StatePair> visited = new HashSet<>();
+        private final Options options;
+        private final Map<String, Map<String, Map<String, Object>>> domainReport = new LinkedHashMap<>();
+        private final List<String> domainProblems = new ArrayList<>();
         private long checkedInitializations;
         private long checkedActions;
+        private long workUsed;
+        private boolean restricted;
 
-        Exploration(TransitionOracle oracle, ExecutionProfile profile) {
+        Exploration(TransitionOracle oracle, ExecutionProfile profile, Options options) {
             this.oracle = oracle;
             this.profile = profile;
+            this.options = Objects.requireNonNull(options);
+        }
+
+        private Map<String, List<Range>> prepareDomains() {
+            List<String> actions = new ArrayList<>(oracle.subject().actions().keySet());
+            actions.sort(String::compareTo);
+            Map<String, Map<String, InputDomain>> legalDomains = new LinkedHashMap<>();
+            legalDomains.put("", profile.constructorDomains());
+            for (String action : actions) legalDomains.put(action, profile.actionDomains(action));
+            Map<String, List<Range>> domains = new LinkedHashMap<>();
+            Set<Parameter> unused = new HashSet<>(options.restrictions.keySet());
+            for (var operation : legalDomains.entrySet()) {
+                List<Range> ranges = new ArrayList<>();
+                Map<String, Map<String, Object>> parameterReport = new LinkedHashMap<>();
+                for (var parameter : operation.getValue().entrySet()) {
+                    Parameter key = new Parameter(operation.getKey(), parameter.getKey());
+                    InputDomain legal = parameter.getValue();
+                    Range defaultRange = Range.of(legal);
+                    Range requested = options.restrictions.get(key);
+                    Range enumerated = requested == null ? defaultRange : requested;
+                    unused.remove(key);
+                    if (requested != null && (!legal.contains(requested.minimum)
+                            || !legal.contains(requested.maximum))) {
+                        throw new IllegalArgumentException("Restriction outside the legal domain for " + key);
+                    }
+                    if (requested == null && !legal.fullModelDomain()) {
+                        domainProblems.add("Finite exploration requires a complete finite domain or a restriction for " + key);
+                    }
+                    boolean complete = legal.fullModelDomain() && enumerated.sameAs(defaultRange);
+                    restricted |= !complete;
+                    ranges.add(enumerated);
+                    parameterReport.put(parameter.getKey(), Map.of("javaType", legal.javaType().getTypeName(),
+                            "representable", defaultRange.report(), "enumerated", enumerated.report(),
+                            "completeModelDomain", complete));
+                }
+                domains.put(operation.getKey(), ranges);
+                domainReport.put(operation.getKey(), Collections.unmodifiableMap(parameterReport));
+            }
+            if (!unused.isEmpty()) throw new IllegalArgumentException("Unknown restricted parameters " + unused);
+            return domains;
         }
 
         Result verify() {
             if (!profile.classEligible()) return result(Status.UNSUPPORTED, null, null, profile.classProblems());
-            List<String> actions = new ArrayList<>(oracle.subject().actions().keySet());
-            actions.sort(String::compareTo);
-            var domains = new LinkedHashMap<String, Map<String, InputDomain>>();
-            domains.put("", profile.constructorDomains());
-            for (String action : actions) domains.put(action, profile.actionDomains(action));
-            for (var operation : domains.entrySet()) {
-                for (var parameter : operation.getValue().entrySet()) {
-                    if (!parameter.getValue().fullModelDomain()) {
-                        String name = operation.getKey().isEmpty() ? "initialization" : operation.getKey();
-                        return result(Status.UNSUPPORTED, null, null, List.of(
-                                "Finite exploration requires a complete finite domain for " + name + "." + parameter.getKey()));
-                    }
-                }
-            }
+            Map<String, List<Range>> domains = prepareDomains();
+            if (!domainProblems.isEmpty()) return result(Status.UNSUPPORTED, null, null, domainProblems);
 
             var roots = new Tuples(domains.get(""));
             for (List<?> args = roots.next(); args != null; args = roots.next()) {
+                if (!reserveWork(1)) return limit("Work limit reached with pending initialization");
                 try (TransitionOracle.Replay replay = oracle.newReplay()) {
                     var comparison = replay.initialize(args);
                     checkedInitializations++;
                     Node root = new Node(null, null, args);
                     if (!comparison.matched()) return result(Status.MISMATCH, root, comparison, List.of());
-                    if (comparison.accepted()) enqueue(root, replay, comparison);
+                    if (comparison.accepted() && !enqueue(root, replay, comparison)) {
+                        return limit("State limit reached with an unexpanded initial state");
+                    }
                 }
             }
 
             while (!frontier.isEmpty()) {
                 Node parent = frontier.removeFirst();
-                for (String action : actions) {
-                    var inputs = new Tuples(domains.get(action));
+                for (var operation : domains.entrySet()) {
+                    String action = operation.getKey();
+                    if (action.isEmpty()) continue;
+                    var inputs = new Tuples(operation.getValue());
                     for (List<?> args = inputs.next(); args != null; args = inputs.next()) {
+                        if (!reserveWork(parent.depth + 2L)) return limit("Work limit reached with a pending action");
                         Node child = new Node(parent, new Edge(action, args), parent.initArgs);
                         try (TransitionOracle.Replay replay = oracle.newReplay()) {
                             materialize(replay, parent);
                             var comparison = replay.step(action, args);
                             checkedActions++;
                             if (!comparison.matched()) return result(Status.MISMATCH, child, comparison, List.of());
-                            enqueue(child, replay, comparison);
+                            if (!enqueue(child, replay, comparison)) {
+                                return limit("State limit reached with an unexpanded successor");
+                            }
                         }
                     }
                 }
             }
-            return result(Status.VERIFIED, null, null, List.of());
+            return result(restricted ? Status.BOUNDED : Status.VERIFIED, null, null, List.of());
         }
 
-        private void enqueue(Node node, TransitionOracle.Replay replay, TransitionOracle.Result outcome) {
+        private boolean reserveWork(long amount) {
+            if (amount > options.maxWork - workUsed) return false;
+            workUsed += amount;
+            return true;
+        }
+
+        private Result limit(String diagnostic) {
+            return result(Status.INCOMPLETE, null, null, List.of(diagnostic));
+        }
+
+        private boolean enqueue(Node node, TransitionOracle.Replay replay, TransitionOracle.Result outcome) {
             List<Object> javaState = new ArrayList<>();
             for (Field field : profile.concreteFields()) {
                 try {
@@ -94,7 +155,11 @@ public final class FiniteVerifier {
                 }
             }
             StatePair pair = new StatePair(List.copyOf(javaState), outcome.modelState());
-            if (visited.add(pair)) frontier.addLast(node);
+            if (visited.contains(pair)) return true;
+            if (visited.size() >= options.maxStates) return false;
+            visited.add(pair);
+            frontier.addLast(node);
+            return true;
         }
 
         private static void materialize(TransitionOracle.Replay replay, Node node) {
@@ -112,43 +177,35 @@ public final class FiniteVerifier {
         private Result result(Status status, Node witness, TransitionOracle.Result failure, List<String> diagnostics) {
             return new Result(status, witness == null ? null : witness.trace(), failure, visited.size(),
                     checkedInitializations, checkedActions, diagnostics, oracle.machine(), oracle.contractId(),
-                    oracle.subject().subjectType().getName());
+                    oracle.subject().subjectType().getName(), workUsed, options, domainReport);
         }
     }
 
     /** Odometer over ordered parameters, with the last parameter varying fastest. */
     private static final class Tuples {
-        private final List<InputDomain> domains;
+        private final List<Range> domains;
         private final List<Object> values = new ArrayList<>();
         private boolean exhausted;
 
-        Tuples(Map<String, InputDomain> parameters) {
-            domains = List.copyOf(parameters.values());
-            for (InputDomain domain : domains) values.add(first(domain));
+        Tuples(List<Range> parameters) {
+            domains = List.copyOf(parameters);
+            for (Range domain : domains) values.add(domain.minimum);
         }
 
         List<?> next() {
             if (exhausted) return null;
             List<?> tuple = List.copyOf(values);
             for (int i = values.size() - 1; i >= 0; i--) {
-                InputDomain domain = domains.get(i);
+                Range domain = domains.get(i);
                 Object value = values.get(i);
-                if (domain.booleanDomain() && Boolean.FALSE.equals(value)) {
-                    values.set(i, true);
+                if (!domain.maximum.equals(value)) {
+                    values.set(i, value instanceof Boolean ? true : ((BigInteger) value).add(BigInteger.ONE));
                     return tuple;
                 }
-                if (!domain.booleanDomain() && !domain.maximum().equals(value)) {
-                    values.set(i, ((BigInteger) value).add(BigInteger.ONE));
-                    return tuple;
-                }
-                values.set(i, first(domain));
+                values.set(i, domain.minimum);
             }
             exhausted = true;
             return tuple;
-        }
-
-        private static Object first(InputDomain domain) {
-            return domain.booleanDomain() ? Boolean.FALSE : domain.minimum();
         }
     }
 
@@ -190,11 +247,13 @@ public final class FiniteVerifier {
         private final Node parent;
         private final Edge incoming;
         private final List<?> initArgs;
+        private final int depth;
 
         Node(Node parent, Edge incoming, List<?> initArgs) {
             this.parent = parent;
             this.incoming = incoming;
             this.initArgs = initArgs;
+            this.depth = parent == null ? 0 : parent.depth + 1;
         }
 
         Deque<Edge> path() {
@@ -210,6 +269,79 @@ public final class FiniteVerifier {
         }
     }
 
+    private static final class Parameter {
+        final String operation;
+        final String name;
+
+        Parameter(String operation, String name) {
+            this.operation = Objects.requireNonNull(operation);
+            this.name = Objects.requireNonNull(name);
+        }
+
+        @Override public boolean equals(Object other) {
+            if (!(other instanceof Parameter)) return false;
+            Parameter parameter = (Parameter) other;
+            return operation.equals(parameter.operation) && name.equals(parameter.name);
+        }
+
+        @Override public int hashCode() { return Objects.hash(operation, name); }
+        @Override public String toString() { return (operation.isEmpty() ? "initialization" : operation) + "." + name; }
+    }
+
+    private static final class Range {
+        final Object minimum;
+        final Object maximum;
+
+        Range(Object minimum, Object maximum) {
+            this.minimum = minimum;
+            this.maximum = maximum;
+        }
+
+        static Range of(InputDomain domain) {
+            return domain.booleanDomain() ? new Range(false, true) : new Range(domain.minimum(), domain.maximum());
+        }
+
+        boolean sameAs(Range other) {
+            return minimum.equals(other.minimum) && maximum.equals(other.maximum);
+        }
+
+        Map<String, Object> report() { return Map.of("minimum", minimum, "maximum", maximum); }
+    }
+
+    public static final class Options {
+        private final int maxStates;
+        private final long maxWork;
+        private final Map<Parameter, Range> restrictions;
+
+        private Options(int maxStates, long maxWork, Map<Parameter, Range> restrictions) {
+            if (maxStates < 0 || maxWork < 0) throw new IllegalArgumentException("Finite limits must be nonnegative");
+            this.maxStates = maxStates;
+            this.maxWork = maxWork;
+            this.restrictions = Map.copyOf(restrictions);
+        }
+
+        public static Options defaults() { return new Options(10_000, 100_000, Map.of()); }
+
+        public Options limits(int states, long work) { return new Options(states, work, restrictions); }
+
+        /** Restricts a numeric argument. Use an empty action name for initialization. */
+        public Options restrictRange(String action, String parameter, BigInteger minimum, BigInteger maximum) {
+            if (minimum.compareTo(maximum) > 0) throw new IllegalArgumentException("Restriction minimum exceeds maximum");
+            return restrict(action, parameter, new Range(minimum, maximum));
+        }
+
+        /** Restricts a boolean argument. Use an empty action name for initialization. */
+        public Options restrictBoolean(String action, String parameter, boolean value) {
+            return restrict(action, parameter, new Range(value, value));
+        }
+
+        private Options restrict(String action, String parameter, Range range) {
+            Map<Parameter, Range> selected = new LinkedHashMap<>(restrictions);
+            selected.put(new Parameter(action, parameter), range);
+            return new Options(maxStates, maxWork, selected);
+        }
+    }
+
     public static final class Result {
         private final Status status;
         private final Map<String, Object> trace;
@@ -221,10 +353,15 @@ public final class FiniteVerifier {
         private final String machine;
         private final String contractId;
         private final String subjectClass;
+        private final long workUsed;
+        private final int maxStates;
+        private final long maxWork;
+        private final Map<String, Map<String, Map<String, Object>>> domains;
 
         private Result(Status status, Map<String, Object> trace, TransitionOracle.Result failure,
                        int visitedStates, long checkedInitializations, long checkedActions,
-                       List<String> diagnostics, String machine, String contractId, String subjectClass) {
+                       List<String> diagnostics, String machine, String contractId, String subjectClass,
+                       long workUsed, Options options, Map<String, Map<String, Map<String, Object>>> domains) {
             this.status = status;
             this.trace = trace;
             this.failure = failure;
@@ -235,6 +372,10 @@ public final class FiniteVerifier {
             this.machine = machine;
             this.contractId = contractId;
             this.subjectClass = subjectClass;
+            this.workUsed = workUsed;
+            this.maxStates = options.maxStates;
+            this.maxWork = options.maxWork;
+            this.domains = Collections.unmodifiableMap(new LinkedHashMap<>(domains));
         }
 
         public Status status() { return status; }
@@ -248,5 +389,9 @@ public final class FiniteVerifier {
         public String machine() { return machine; }
         public String contractId() { return contractId; }
         public String subjectClass() { return subjectClass; }
+        public long workUsed() { return workUsed; }
+        public int maxStates() { return maxStates; }
+        public long maxWork() { return maxWork; }
+        public Map<String, Map<String, Map<String, Object>>> domains() { return domains; }
     }
 }
