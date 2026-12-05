@@ -23,18 +23,33 @@ final class NativeBackendTest {
             assertEquals(Runtime.version().feature() >= 22 ? "PanamaBackend" : "JniBackend",
                     automatic.getClass().getSimpleName());
             exerciseFrontier(automatic);
+            exerciseModel(automatic);
             Map<?, ?> verdict = exercise(automatic);
             if (Runtime.version().feature() >= 22) {
                 System.setProperty("saul4j.backend", "jni");
                 NativeBackend jni = NativeLoader.load();
                 assertEquals("JniBackend", jni.getClass().getSimpleName());
                 exerciseFrontier(jni);
+                exerciseModel(jni);
                 assertEquals(verdict, exercise(jni));
             }
         } finally {
             if (previous == null) System.clearProperty("saul4j.backend");
             else System.setProperty("saul4j.backend", previous);
         }
+    }
+
+    private static void exerciseModel(NativeBackend backend) {
+        Map<String, Object> left = Map.of("sort", "int", "term", "a");
+        Map<String, Object> right = Map.of("sort", "int", "term", "b");
+        Map<?, ?> expression = result(backend.modelRender(JsonCodec.write(Map.of(
+                "dialect", "smt", "op", "Nat.-", "args", List.of(left, right)))));
+        assertEquals("int", expression.get("sort"));
+        assertEquals("(ite (< a b) 0 (- a b))", expression.get("term"));
+        Map<?, ?> invalid = result(backend.modelRender(JsonCodec.write(Map.of(
+                "dialect", "smt", "op", "Nat.-", "args", List.of(left, Map.of("sort", "bool", "term", "p"))))));
+        assertEquals(false, invalid.get("ok"));
+        assertEquals("InvalidModelSort", invalid.get("error"));
     }
 
     private static void exerciseFrontier(NativeBackend backend) {

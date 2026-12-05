@@ -168,7 +168,7 @@ public final class SymbolicVerifier {
             this.scope = scope;
             this.action = action;
             this.domains = domains;
-            model = new SymbolicModel(document, smt);
+            model = new SymbolicModel(document, smt, oracle.backend());
             for (Object member : (List<?>) document.get("state")) {
                 Map<?, ?> declaration = (Map<?, ?>) member;
                 String name = (String) declaration.get("name");

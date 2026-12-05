@@ -14,6 +14,7 @@ public interface NativeBackend {
     byte[] frontierPath(long frontier, long node);
     void frontierFree(long frontier);
     byte[] machineDescribe(long bundle, byte[] machine);
+    byte[] modelRender(byte[] request);
     byte[] machineExportObligations(long bundle, byte[] machine, int version);
     byte[] machineInit(long bundle, byte[] machine, byte[] args);
     byte[] machineStep(long bundle, byte[] machine, byte[] state, byte[] action);

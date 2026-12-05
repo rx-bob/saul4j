@@ -37,6 +37,10 @@ final class Smt {
 
     String term(String sort, String op, String... args) {
         String expression = "(" + op + " " + String.join(" ", args) + ")";
+        return rawTerm(sort, expression);
+    }
+
+    String rawTerm(String sort, String expression) {
         return definitions.computeIfAbsent(sort + " " + expression, ignored -> {
             String name = "t" + definitions.size();
             program.append("(define-fun ").append(name).append(" () ").append(sort).append(' ')

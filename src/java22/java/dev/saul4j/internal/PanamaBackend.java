@@ -73,6 +73,12 @@ final class PanamaBackend implements NativeBackend {
                 .orElse(null);
     }
 
+    private static final class ModelFunctions {
+        static final MethodHandle RENDER = Functions.LIBRARY.find("saul_model_render")
+                .map(address -> Functions.LINKER.downcallHandle(address, FunctionDescriptor.of(BYTES, BYTES)))
+                .orElse(null);
+    }
+
     private static final class TupleFunctions {
         static final MethodHandle START = Functions.bind("finite_tuples_start", FunctionDescriptor.of(ValueLayout.ADDRESS, BYTES));
         static final MethodHandle NEXT = Functions.result("finite_tuples_next", ValueLayout.ADDRESS);
@@ -185,6 +191,14 @@ final class PanamaBackend implements NativeBackend {
         try (Arena arena = Arena.ofConfined()) {
             return copy((MemorySegment) invoke(Functions.DESCRIBE, arena, MemorySegment.ofAddress(bundle),
                     bytes(arena, machine)));
+        }
+    }
+
+    @Override public byte[] modelRender(byte[] request) {
+        MethodHandle render = ModelFunctions.RENDER;
+        if (render == null) throw new UnsatisfiedLinkError("saul_model_render");
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(render, arena, bytes(arena, request)));
         }
     }
 

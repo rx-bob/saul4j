@@ -1,5 +1,8 @@
 package dev.saul4j.internal.verify;
 
+import dev.saul4j.internal.NativeBackend;
+import dev.saul4j.internal.JsonCodec;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -38,10 +41,12 @@ final class SymbolicModel {
 
     private final Map<?, ?> document;
     private final Smt smt;
+    private final NativeBackend backend;
 
-    SymbolicModel(Map<?, ?> document, Smt smt) {
+    SymbolicModel(Map<?, ?> document, Smt smt, NativeBackend backend) {
         this.document = document;
         this.smt = smt;
+        this.backend = backend;
         if (!Boolean.TRUE.equals(document.get("ok")) || !"1".equals(String.valueOf(document.get("version")))) {
             throw new IllegalArgumentException("unsupported native obligations: " + document);
         }
@@ -135,14 +140,14 @@ final class SymbolicModel {
                 }
                 throw unsupported("unmatched variant " + subject);
             }
-            case "not": return new Scalar("Bool", smt.not(bool(eval(node.get("value"), env))));
+            case "not": return primitive("not", List.of(eval(node.get("value"), env)));
             case "eq": case "neq": case "and": case "or": case "implies": {
                 Object left = eval(node.get("lhs"), env), right = eval(node.get("rhs"), env);
-                if (op.equals("eq") || op.equals("neq")) {
-                    String eq = equality(left, right);
-                    return new Scalar("Bool", op.equals("eq") ? eq : smt.not(eq));
+                if ((op.equals("eq") || op.equals("neq")) && left instanceof String && right instanceof String) {
+                    boolean equal = left.equals(right);
+                    return new Scalar("Bool", Boolean.toString(op.equals("eq") == equal));
                 }
-                return new Scalar("Bool", smt.term("Bool", op.equals("implies") ? "=>" : op, bool(left), bool(right)));
+                return primitive(op, List.of(left, right));
             }
             default: throw unsupported(op);
         }
@@ -152,7 +157,7 @@ final class SymbolicModel {
         if (a instanceof Scalar && b instanceof Scalar) {
             Scalar yes = (Scalar) a, no = (Scalar) b;
             if (!yes.sort.equals(no.sort)) throw unsupported("conditional sort");
-            return new Scalar(yes.sort, smt.term(yes.sort, "ite", condition, yes.term, no.term));
+            return primitive("ite", List.of(new Scalar("Bool", condition), yes, no));
         }
         if (a instanceof Map && b instanceof Map) {
             Map<Object, Object> result = new LinkedHashMap<>();
@@ -187,32 +192,26 @@ final class SymbolicModel {
         }
     }
 
+    private Scalar primitive(String op, List<?> args) {
+        List<Map<String, String>> terms = new ArrayList<>();
+        for (Object value : args) {
+            if (!(value instanceof Scalar)) throw unsupported("non-scalar " + op);
+            Scalar scalar = (Scalar) value;
+            terms.add(Map.of("sort", scalar.sort.equals("Bool") ? "bool" : "int", "term", scalar.term));
+        }
+        Object decoded = JsonCodec.parse(backend.modelRender(JsonCodec.write(Map.of("dialect", "smt", "op", op, "args", terms))));
+        Map<?, ?> reply = map(decoded);
+        if (!Boolean.TRUE.equals(reply.get("ok"))) throw unsupported("native model operation " + op + ": " + reply);
+        String sort = "bool".equals(reply.get("sort")) ? "Bool" : "Int";
+        return new Scalar(sort, smt.rawTerm(sort, (String) reply.get("term")));
+    }
+
     private Object call(String function, List<Object> args) {
         Map<?, ?> functions = map(document.get("functions"));
         if (functions.containsKey(function)) return invoke(map(functions.get(function)), args);
         if (function.equals("$reject_with_successor")) return new Variant("StepResult.rejected", args);
-        if (function.startsWith("Bool.")) {
-            String op = function.substring(5);
-            if (op.equals("not")) return new Scalar("Bool", smt.not(bool(args.get(0))));
-            if (op.equals("and") || op.equals("or")) {
-                return new Scalar("Bool", smt.term("Bool", op, bool(args.get(0)), bool(args.get(1))));
-            }
-        }
-        if ((function.startsWith("Nat.") || function.startsWith("Int.")) && args.size() == 2) {
-            String op = function.substring(4);
-            String lhs = ((Scalar) args.get(0)).term, rhs = ((Scalar) args.get(1)).term;
-            switch (op) {
-                case "+": case "-": case "*":
-                    String result = smt.term("Int", op, lhs, rhs);
-                    if (function.equals("Nat.-")) {
-                        result = smt.term("Int", "ite", smt.term("Bool", "<", lhs, rhs), "0", result);
-                    }
-                    return new Scalar("Int", result);
-                case "<": case "<=": case ">": case ">=": case "==": case "!=":
-                    String cmp = op.equals("==") ? "=" : op.equals("!=") ? "distinct" : op;
-                    return new Scalar("Bool", smt.term("Bool", cmp, lhs, rhs));
-                default: break;
-            }
+        if (function.startsWith("Bool.") || function.startsWith("Nat.") || function.startsWith("Int.")) {
+            return primitive(function, args);
         }
         throw unsupported(function);
     }

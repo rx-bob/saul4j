@@ -17,6 +17,7 @@ public final class JniBackend implements NativeBackend {
     @Override public native byte[] frontierPath(long frontier, long node);
     @Override public native void frontierFree(long frontier);
     @Override public native byte[] machineDescribe(long bundle, byte[] machine);
+    @Override public native byte[] modelRender(byte[] request);
     @Override public native byte[] machineExportObligations(long bundle, byte[] machine, int version);
     @Override public native byte[] machineInit(long bundle, byte[] machine, byte[] args);
     @Override public native byte[] machineStep(long bundle, byte[] machine, byte[] state, byte[] action);
