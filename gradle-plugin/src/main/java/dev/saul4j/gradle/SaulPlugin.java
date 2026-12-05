@@ -12,6 +12,7 @@ import org.gradle.api.file.Directory;
 import org.gradle.api.plugins.JavaPlugin;
 import org.gradle.api.tasks.SourceSetContainer;
 import org.gradle.api.tasks.TaskProvider;
+import org.gradle.api.tasks.testing.Test;
 import org.gradle.language.jvm.tasks.ProcessResources;
 
 public final class SaulPlugin implements Plugin<Project> {
@@ -48,6 +49,17 @@ public final class SaulPlugin implements Plugin<Project> {
 
         SourceSetContainer sourceSets = project.getExtensions().getByType(SourceSetContainer.class);
         sourceSets.named("test", test -> {
+            project.getTasks().register("saulVerify", VerifyImplementations.class, task -> {
+                task.setGroup("verification");
+                task.setDescription("Check compiled Java subjects against their verified Saul contracts.");
+                task.dependsOn(test.getClassesTaskName());
+                task.getRuntimeClasspath().from(test.getRuntimeClasspath(), runtime);
+                task.getJavaLauncher().set(project.getTasks().named(JavaPlugin.TEST_TASK_NAME, Test.class)
+                        .flatMap(Test::getJavaLauncher));
+                task.getDeclarations().set(generation.map(generator ->
+                        VerifyImplementations.requests(extension, generator.getResolvedContracts())));
+                task.getReportDirectory().set(project.getLayout().getBuildDirectory().dir("reports/saul/verification"));
+            });
             test.getJava().srcDir(generation.flatMap(GenerateAdapters::getOutputDirectory));
             project.getTasks().named(test.getProcessResourcesTaskName(), ProcessResources.class).configure(task -> {
                 // Overlapping roots can contain the same files but copy them under different names.
