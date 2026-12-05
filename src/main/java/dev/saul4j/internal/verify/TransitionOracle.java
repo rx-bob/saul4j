@@ -47,6 +47,11 @@ public final class TransitionOracle implements AutoCloseable {
     public Map<String, Object> description() { return description; }
     public VerificationSubject subject() { return subject; }
 
+    public Map<String, Object> exportObligations() {
+        requireOpen();
+        return ObligationExport.load(backend, bundle, machine);
+    }
+
     public Replay newReplay() {
         requireOpen();
         long handle = backend.replayStart(bundle, machine);

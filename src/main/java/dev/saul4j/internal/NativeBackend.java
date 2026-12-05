@@ -5,6 +5,7 @@ public interface NativeBackend {
     long bundleCompile(byte[] lawsName, byte[] lawsSource, byte[] proofName, byte[] proofSource);
     byte[] bundleVerify(long bundle);
     byte[] machineDescribe(long bundle, byte[] machine);
+    byte[] machineExportObligations(long bundle, byte[] machine, int version);
     byte[] machineInit(long bundle, byte[] machine, byte[] args);
     byte[] machineStep(long bundle, byte[] machine, byte[] state, byte[] action);
     byte[] machineValidateTrace(long bundle, byte[] machine, byte[] trace);

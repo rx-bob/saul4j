@@ -75,6 +75,17 @@ JNIEXPORT jbyteArray JNICALL JNI_METHOD(machineDescribe)(JNIEnv *env, jobject se
     return read ? copy_output(env, output) : NULL;
 }
 
+JNIEXPORT jbyteArray JNICALL JNI_METHOD(machineExportObligations)(JNIEnv *env, jobject self,
+    jlong bundle, jbyteArray machine, jint version) {
+    (void)self;
+    Input input = {.array = machine};
+    bool read = read_inputs(env, &input, 1);
+    SaulBytes output = {0};
+    if (read) output = saul_machine_export_obligations((SaulBundle *)(intptr_t)bundle, input.bytes, (uint32_t)version);
+    release_inputs(env, &input, 1);
+    return read ? copy_output(env, output) : NULL;
+}
+
 JNIEXPORT jbyteArray JNICALL JNI_METHOD(machineInit)(JNIEnv *env, jobject self,
     jlong bundle, jbyteArray machine, jbyteArray args) {
     (void)self;

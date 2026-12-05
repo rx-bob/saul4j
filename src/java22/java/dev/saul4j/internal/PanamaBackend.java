@@ -64,6 +64,15 @@ final class PanamaBackend implements NativeBackend {
         }
     }
 
+    // Bind the additive entry point only when requested, preserving native replay
+    // against libraries that predate symbolic verification.
+    private static final class ObligationFunctions {
+        static final MethodHandle EXPORT = Functions.LIBRARY.find("saul_machine_export_obligations")
+                .map(address -> Functions.LINKER.downcallHandle(address, FunctionDescriptor.of(
+                        BYTES, ValueLayout.ADDRESS, BYTES, ValueLayout.JAVA_INT)))
+                .orElse(null);
+    }
+
     private static Object invoke(MethodHandle method, Object... args) {
         try {
             return method.invokeWithArguments(args);
@@ -121,6 +130,15 @@ final class PanamaBackend implements NativeBackend {
         try (Arena arena = Arena.ofConfined()) {
             return copy((MemorySegment) invoke(Functions.DESCRIBE, arena, MemorySegment.ofAddress(bundle),
                     bytes(arena, machine)));
+        }
+    }
+
+    @Override public byte[] machineExportObligations(long bundle, byte[] machine, int version) {
+        MethodHandle export = ObligationFunctions.EXPORT;
+        if (export == null) throw new UnsatisfiedLinkError("saul_machine_export_obligations");
+        try (Arena arena = Arena.ofConfined()) {
+            return copy((MemorySegment) invoke(export, arena, MemorySegment.ofAddress(bundle),
+                    bytes(arena, machine), version));
         }
     }
 
