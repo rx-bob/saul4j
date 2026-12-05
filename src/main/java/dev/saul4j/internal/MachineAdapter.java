@@ -149,7 +149,7 @@ public final class MachineAdapter implements ReplayBinding {
     private StepResult exceptionRejection(String action, Throwable failure) throws Throwable {
         String portableReason = rejectionMappings.exceptionReason(action, failure);
         if (portableReason == null && !isRejected(failure)) throw failure;
-        return StepResult.rejected(reason(failure), portableReason, failure);
+        return StepResult.rejected(rejectionMessage(failure), portableReason, failure);
     }
 
     private MethodHandle reader(String stateName) {
@@ -258,12 +258,12 @@ public final class MachineAdapter implements ReplayBinding {
         for (Class<? extends Throwable> rejected : rejectedTypes) if (rejected != null && rejected.isInstance(failure)) return true;
         return false;
     }
-    private static String reason(Throwable failure) {
+    public static String rejectionMessage(Throwable failure) {
         String message = failure.getMessage();
         return message == null || message.trim().isEmpty() ? failure.getClass().getSimpleName() : message;
     }
 
-    private static Object[] convertArguments(List<?> args, Class<?>[] targetTypes) {
+    public static Object[] convertArguments(List<?> args, Class<?>[] targetTypes) {
         if (args.size() != targetTypes.length) throw new IllegalArgumentException("expected " + targetTypes.length + " argument(s), got " + args.size());
         Object[] converted = new Object[targetTypes.length];
         for (int i = 0; i < converted.length; i++) converted[i] = convert(args.get(i), targetTypes[i]);
@@ -347,7 +347,7 @@ public final class MachineAdapter implements ReplayBinding {
         }
         return new ArrayList<Method>(methods.values());
     }
-    private static String snakeToCamel(String name) {
+    public static String snakeToCamel(String name) {
         StringBuilder out = new StringBuilder(); boolean upper = false;
         for (int i = 0; i < name.length(); i++) { char c = name.charAt(i); if (c == '_') upper = true; else { out.append(upper ? Character.toUpperCase(c) : c); upper = false; } }
         return out.toString();
@@ -411,7 +411,7 @@ public final class MachineAdapter implements ReplayBinding {
 
         public static StepResult accepted(Object state) { return new StepResult("accepted", state, null, null, null); }
         public static StepResult rejected(String reason) { return rejected(reason, null, null); }
-        static StepResult rejected(String reason, String portableReason, Throwable cause) {
+        public static StepResult rejected(String reason, String portableReason, Throwable cause) {
             return new StepResult("rejected", null, reason, portableReason, cause);
         }
 
@@ -419,7 +419,7 @@ public final class MachineAdapter implements ReplayBinding {
         public boolean isAccepted() { return "accepted".equals(status); }
         public Object getState() { return state; }
         public String getReason() { return reason; }
-        String getPortableReason() { return portableReason; }
-        Throwable getCause() { return cause; }
+        public String getPortableReason() { return portableReason; }
+        public Throwable getCause() { return cause; }
     }
 }

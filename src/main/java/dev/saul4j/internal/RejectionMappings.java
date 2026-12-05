@@ -10,10 +10,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-final class RejectionMappings {
+public final class RejectionMappings {
     private final Map<String, List<Rejection>> rules = new HashMap<>();
 
-    RejectionMappings(Class<?> bindingType, Set<String> actions) {
+    public RejectionMappings(Class<?> bindingType, Set<String> actions) {
         SaulContract contract = bindingType.getAnnotation(SaulContract.class);
         if (contract == null) return;
         for (Rejection rule : contract.rejections()) {
@@ -53,7 +53,7 @@ final class RejectionMappings {
         return sharedType && (left.code().isEmpty() || right.code().isEmpty() || left.code().equals(right.code()));
     }
 
-    String exceptionReason(String action, Throwable failure) {
+    public String exceptionReason(String action, Throwable failure) {
         for (Rejection rule : rules.getOrDefault(action, List.of())) {
             if (rule.source() != RejectionSource.EXCEPTION || !rule.exception().isInstance(failure)) continue;
             if (rule.code().isEmpty() || rule.code().equals(((SaulRejectionCode) failure).rejectionCode())) {
@@ -63,7 +63,7 @@ final class RejectionMappings {
         return null;
     }
 
-    String returnReason(String action, RejectionSource source) {
+    public String returnReason(String action, RejectionSource source) {
         for (Rejection rule : rules.getOrDefault(action, List.of())) {
             if (rule.source() == source) return rule.reason();
         }

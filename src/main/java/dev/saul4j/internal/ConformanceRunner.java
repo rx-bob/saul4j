@@ -300,7 +300,7 @@ public final class ConformanceRunner {
         return "matched".equals(verdict.get("kind")) ? null : new Divergence(location, verdict, cause, evidence);
     }
 
-    private static Map<String, Object> replayResponse(String operation, byte[] response) {
+    public static Map<String, Object> replayResponse(String operation, byte[] response) {
         if (response == null || response.length == 0) {
             throw new SaulVerificationException("Native replay failed during " + operation + ": empty response");
         }
@@ -312,7 +312,7 @@ public final class ConformanceRunner {
         return result;
     }
 
-    private static String formatVerification(Map<String, Object> verification) {
+    public static String formatVerification(Map<String, Object> verification) {
         Object diagnostics = verification.get("diagnostics");
         if (!(diagnostics instanceof List<?>)) return JsonCodec.writeString(verification);
         StringBuilder text = new StringBuilder("Saul contract verification failed");
