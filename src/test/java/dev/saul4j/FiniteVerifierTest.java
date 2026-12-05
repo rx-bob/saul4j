@@ -37,6 +37,56 @@ class FiniteVerifierTest {
             """;
 
     @Test
+    void excludesNondeterministicModelFromFiniteVerificationButCanReplayItsChoices() {
+        String laws = """
+                machine Choice
+                  field selected: Bool
+                  init()
+                  action pick()
+                end
+                """;
+        String proof = """
+                require "LAWS"
+                implement Choice
+                  def init(): StepResult(Choice)
+                    StepResult.accepted(Choice.new(selected: false))
+                  end
+                  on pick() do
+                    choose
+                      self.with(selected: false)
+                    or
+                      self.with(selected: true)
+                    end
+                  end
+                end
+                """;
+        try (TransitionOracle oracle = new TransitionOracle(NativeLoader.load(), "LAWS",
+                laws.getBytes(StandardCharsets.UTF_8), "PROOF", proof.getBytes(StandardCharsets.UTF_8),
+                "Choice", SelectSecondChoice.class, SelectSecondChoice.class)) {
+            assertEquals(true, oracle.description().get("has_choice"));
+            var profile = ExecutionProfile.inspect(oracle.subject(), oracle.description());
+            var result = FiniteVerifier.verify(oracle, profile, FiniteVerifier.Options.defaults());
+            assertEquals(FiniteVerifier.Status.UNSUPPORTED, result.status());
+            assertFalse(result.frontierClosed());
+            assertEquals(0, result.checkedInitializations());
+            assertTrue(result.diagnostics().stream().anyMatch(message -> message.contains("nondeterministic Saul choices")));
+
+            try (TransitionOracle.Replay replay = oracle.newReplay()) {
+                assertTrue(replay.initialize(List.of()).matched());
+                var pick = replay.step("pick", List.of());
+                assertTrue(pick.matched(), () -> pick.verdict().toString());
+                assertEquals(Map.of("selected", true), pick.observation().get("state"));
+            }
+        }
+    }
+
+    static final class SelectSecondChoice {
+        private boolean selected;
+        @SaulInit SelectSecondChoice() {}
+        public void pick() { selected = true; }
+    }
+
+    @Test
     void closesCyclesAndIncludesRejectedInitialization() {
         var result = verify(StableRetry.class);
         assertEquals(FiniteVerifier.Status.VERIFIED, result.status(), () -> result.diagnostics().toString());

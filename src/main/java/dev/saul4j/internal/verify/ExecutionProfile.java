@@ -86,6 +86,13 @@ public final class ExecutionProfile {
             types.put(node.get("id"), node);
         }
         List<String> shared = new ArrayList<>();
+        Object choice = description.get("has_choice");
+        if (!(choice instanceof Boolean)) {
+            shared.add("verified machine does not describe whether it contains choices");
+        } else if (Boolean.TRUE.equals(choice)) {
+            shared.add("nondeterministic Saul choices are outside the execution profile");
+        }
+
         if (description.containsKey("world_type") || description.get("effects") instanceof List<?>
                 && !((List<?>) description.get("effects")).isEmpty()) {
             shared.add("world and effects are outside the execution profile");

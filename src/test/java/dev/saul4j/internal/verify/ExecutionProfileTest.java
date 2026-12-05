@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class ExecutionProfileTest {
     private static final Map<String, Object> DESCRIPTION = Map.of(
-            "ok", true, "schema_version", Map.of("major", 1L), "machine", "Profile",
+            "ok", true, "schema_version", Map.of("major", 1L), "machine", "Profile", "has_choice", false,
             "types", List.of(
                     Map.of("id", 1L, "kind", "scalar", "name", "Nat"),
                     Map.of("id", 2L, "kind", "record", "fields", List.of(Map.of("name", "balance", "type", 1L))),

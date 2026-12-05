@@ -46,7 +46,8 @@ final class NativeBackendTest {
             Map<?, ?> description = result(backend.machineDescribe(bundle, machine));
             assertEquals(true, description.get("ok"));
             assertEquals("Account", description.get("machine"));
-            assertEquals(Map.of("major", 1L, "minor", 6L), description.get("schema_version"));
+            assertEquals(false, description.get("has_choice"));
+            assertEquals(Map.of("major", 1L, "minor", 7L), description.get("schema_version"));
             String init = text(backend.machineInit(bundle, machine, bytes("[100,20]")));
             assertTrue(init.contains("\"balance\":100"), init);
             String step = text(backend.machineStep(bundle, machine,
